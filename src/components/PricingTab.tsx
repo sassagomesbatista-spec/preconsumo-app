@@ -30,7 +30,27 @@ interface Config {
   nrOp:        Record<string,number>
   precoReal:   Record<string,number>   // preço de venda aprovado por código
   lastPlmImportId?: string
+  proposta?: PropostaInfo
+  propostas?: PropostaSalva[]
 }
+interface LinhaProposta { cod:string; tipo:string; cores:{nome:string;qtd:number}[]; preco:number; qtd:number; total:number }
+interface PropostaSalva {
+  id:string; nome:string; criadaEm:string; atualizadaEm:string
+  exclVar:string[]            // seleção de modelos/cores (o que ficou desmarcado)
+  info:PropostaInfo           // cliente, condições, responsabilidades…
+  colecao:string
+  linhas:LinhaProposta[]      // valores como foram enviados (pra reimprimir igual)
+  totalPecas:number; totalValor:number
+}
+interface PropostaInfo {
+  cliente:string; contato:string; numero:string; validadeDias:number
+  prazoEntrega:string; condicaoPagamento:string; observacoes:string
+  ocultarSemQtd:boolean
+  frete?:string; tag?:string; transfer?:string
+}
+const OPC_FRETE=['Por conta do cliente','Por nossa conta']
+const OPC_TAG=['Envio de tag e prendedor de tag é responsabilidade do cliente','Tag e prendedor de tag inclusos (por nossa conta)','Não se aplica']
+const OPC_TRANSFER=['Desenvolvido por nós','Enviado pelo cliente','Não se aplica']
 
 const BASE_DEFAULT:Record<string,BaseCoef> = {
   BERMUDA:{facil:.60,medio:.70,dificil:.80}, BIQUINE:{facil:.60,medio:.70,dificil:.80},
@@ -153,9 +173,11 @@ interface Props {
   rows:FabricRow[]; plmData?:PlmData; importId?:string
   initialConfig?:Partial<Config>|null; onConfigChange?:(cfg:Config)=>void
   onResultsChange?:(precos:AtacadoPreco[])=>void
+  onAddModels?:(file:File)=>Promise<string[]>
+  clientName?:string
 }
 
-export default function PricingTab({rows,plmData,importId,initialConfig,onConfigChange,onResultsChange}:Props){
+export default function PricingTab({rows,plmData,importId,initialConfig,onConfigChange,onResultsChange,onAddModels,clientName}:Props){
   const plmRef  = useRef<HTMLInputElement>(null)
   const pdfRef  = useRef<HTMLInputElement>(null)
   const [cfg,setCfg] = useState<Config>(()=>{
@@ -196,6 +218,8 @@ export default function PricingTab({rows,plmData,importId,initialConfig,onConfig
             tecidos:{},
             dificuldade:{},
             lastPlmImportId:undefined,
+            // propostas salvas são do projeto, não vazam pra um projeto novo
+            propostas:[],
           }
         }
       }catch{}
@@ -205,6 +229,19 @@ export default function PricingTab({rows,plmData,importId,initialConfig,onConfig
   const [openSettings,setOpenSettings] = useState(false)
   const [toast,setToast] = useState<{msg:string;ok:boolean}|null>(null)
   const [selectedCod,setSelectedCod] = useState<string|null>(null)
+  // Seleção do que entra nos relatórios: modelos desmarcados e cores
+  // (variantes) desmarcadas, chave "cod::variante". Vazio = tudo entra.
+  const [exclCod,setExclCod] = useState<Set<string>>(()=>new Set())
+  const [exclVar,setExclVar] = useState<Set<string>>(()=>new Set())
+  const [openMontar,setOpenMontar] = useState(false)
+  const [openProposta,setOpenProposta] = useState(false)
+  const [openSalvas,setOpenSalvas] = useState(false)
+  const [ativaId,setAtivaId] = useState<string|null>(null)
+  const [nomeSim,setNomeSim] = useState('')
+  const [modoSalvar,setModoSalvar] = useState(false)
+  // Tecidos cujo preço/unidade na planilha nova é diferente do que está no app
+  const [difTecidos,setDifTecidos] = useState<{nome:string;atual:FabricCost;novo:FabricCost;aplicar:boolean}[]>([])
+  const toggleSet=(set:Set<string>,k:string)=>{const n=new Set(set);n.has(k)?n.delete(k):n.add(k);return n}
 
   useEffect(()=>{localStorage.setItem('prec-v9',JSON.stringify(cfg)); onConfigChange?.(cfg)},[cfg])
 
@@ -344,9 +381,10 @@ export default function PricingTab({rows,plmData,importId,initialConfig,onConfig
     })
     const totalPecas=[...variantMap.values()].reduce((s,v)=>s+v,0)
     const valorTotalCliente=totalPecas*precoReal
+    const variantes=[...variantMap.entries()].map(([nome,qtd])=>({nome,qtd}))
 
     return{tipo,dif,coef,nr,tempo,tecidoItens,ocItens,ocItensGlobais,ocItensTipo,custoTecido,custoOC,
-           custoMP,custoMOD,custoTotal,precoProp,markup,precoReal,lucroReal,totalPecas,valorTotalCliente}
+           custoMP,custoMOD,custoTotal,precoProp,markup,precoReal,lucroReal,totalPecas,valorTotalCliente,variantes}
   }
 
   const allResults=useMemo(()=>
@@ -354,12 +392,38 @@ export default function PricingTab({rows,plmData,importId,initialConfig,onConfig
   // eslint-disable-next-line react-hooks/exhaustive-deps
   ,[uniqCodigos,cfg,precoPorKg,totalDesp])
 
+  // Só o que está marcado: modelos selecionados, com a quantidade e o valor
+  // recalculados apenas pelas cores selecionadas.
+  const reportResults=useMemo(()=>
+    allResults.filter(r=>!exclCod.has(r.cod)).map(r=>{
+      const vs=r.variantes.filter(v=>!exclVar.has(`${r.cod}::${v.nome}`))
+      const totalPecas=vs.reduce((s,v)=>s+v.qtd,0)
+      return{...r,variantesSel:vs,totalPecas,valorTotalCliente:totalPecas*r.precoReal}
+    }).filter(r=>r.variantesSel.length>0)
+  ,[allResults,exclCod,exclVar])
+  // Colunas da tabela "Montar relatório": cores da coleção, agrupando
+  // grafias iguais com maiúscula/minúscula diferente (ex. "Café torrado")
+  const normCor=(n:string)=>n.trim().toLowerCase()
+  const coresColecao=useMemo(()=>{
+    const m=new Map<string,string>()
+    allResults.forEach(r=>r.variantes.forEach(v=>{if(!m.has(normCor(v.nome)))m.set(normCor(v.nome),v.nome)}))
+    return [...m.entries()].map(([key,nome])=>({key,nome})).sort((a,b)=>a.nome.localeCompare(b.nome))
+  },[allResults])
+  // Liga/desliga uma coluna inteira (a cor em todos os modelos)
+  const toggleCorColuna=(key:string)=>{
+    const ks=allResults.flatMap(r=>r.variantes.filter(v=>normCor(v.nome)===key).map(v=>`${r.cod}::${v.nome}`))
+    const todasOn=ks.every(k=>!exclVar.has(k))
+    setExclVar(s=>{const n=new Set(s);ks.forEach(k=>todasOn?n.add(k):n.delete(k));return n})
+  }
+  const selecaoParcial=reportResults.length!==allResults.length||
+    reportResults.some(r=>r.variantesSel.length!==r.variantes.length)
+
   useEffect(()=>{
     onResultsChange?.(allResults.map(r=>({cod:r.cod,tipo:r.tipo,precoAtacado:r.precoReal,totalPecas:r.totalPecas})))
   // eslint-disable-next-line react-hooks/exhaustive-deps
   },[allResults])
 
-  const toast_=(msg:string,ok=true)=>{setToast({msg,ok});setTimeout(()=>setToast(null),4000)}
+  const toast_=(msg:string,ok=true)=>{setToast({msg,ok});setTimeout(()=>setToast(null),msg.length>90?9000:4000)}
 
   // A aba "Tecidos de variantes" (de onde vem o Tipo Peça de cada modelo) e
   // as abas "Aviamentos"/"Outros custos" (de onde vem o Tipo Peça dos
@@ -384,7 +448,7 @@ export default function PricingTab({rows,plmData,importId,initialConfig,onConfig
     setCfg(p=>{
       const nt={...p.tecidos}
       Object.entries(plm.tecidos).forEach(([nome,info])=>{
-        nt[nome]={...info,gramatura:nt[nome]?.gramatura??info.gramatura}
+        if(!nt[nome]) nt[nome]=info   // existentes com preço diferente: confirmação em difTecidos
       })
       // Substitui (não acumula) os aviamentos de cada tipo de peça pelos do
       // arquivo importado — a config de precificação persiste num cofre
@@ -423,12 +487,27 @@ export default function PricingTab({rows,plmData,importId,initialConfig,onConfig
     return true
   }
 
+  const verificarDifTecidos=(plm:PlmData)=>{
+    const difs=Object.entries(plm.tecidos)
+      .filter(([nome,novo])=>{const a=cfg.tecidos[nome];return a&&(Math.abs(a.preco-novo.preco)>0.0001||a.unidade!==novo.unidade)})
+      .map(([nome,novo])=>({nome,atual:cfg.tecidos[nome],novo,aplicar:true}))
+    setDifTecidos(difs)
+    return difs.length
+  }
+  const aplicarDifTecidos=()=>{
+    const sel=difTecidos.filter(d=>d.aplicar)
+    setCfg(p=>{const nt={...p.tecidos};sel.forEach(d=>{nt[d.nome]={...d.novo,gramatura:p.tecidos[d.nome]?.gramatura??d.novo.gramatura}});return{...p,tecidos:nt}})
+    setDifTecidos([])
+    toast_(sel.length?`✓ Preço atualizado em ${sel.length} tecido(s).`:'Preços do app mantidos.')
+  }
+
   // Aplica automaticamente os dados de PLM já presentes no arquivo importado na aba "Dados"
   useEffect(()=>{
     if(!importId||!plmData) return
     if(cfg.lastPlmImportId===importId) return
     const applied=applyPlmDataFillGaps(plmData)
     setCfg(p=>({...p,lastPlmImportId:importId}))
+    verificarDifTecidos(plmData)
     if(applied) toast_('✓ Preços de tecido e outros custos carregados automaticamente do arquivo importado.')
   // eslint-disable-next-line react-hooks/exhaustive-deps
   },[importId])
@@ -440,7 +519,12 @@ export default function PricingTab({rows,plmData,importId,initialConfig,onConfig
       if(!wb.Sheets['Tecidos']){toast_('Aba "Tecidos" não encontrada.',false);return}
       const plm=extractPlmData(wb)
       applyPlmData(plm)
-      toast_('✓ PLM importado — preços de tecido e outros custos atualizados.')
+      verificarDifTecidos(plm)
+      let novos:string[]=[]
+      try{ novos=await onAddModels?.(file)??[] }catch{ /* sem aba de variantes: só preços */ }
+      toast_(novos.length>0
+        ? `✓ PLM importado — preços atualizados e ${novos.length} modelo(s) novo(s) adicionado(s): ${novos.join(', ')}. Preencha a quantidade a cortar deles na aba Dados.`
+        : '✓ PLM importado — preços de tecido e outros custos atualizados. Nenhum modelo novo na planilha.')
     }catch{toast_('Erro ao ler PLM.',false)}
   }
 
@@ -594,6 +678,7 @@ ${m.ocItens.length>0?`<div class="section">
 
   /* ── Relatório geral (todos os modelos) ────────────── */
   const printAllModels=()=>{
+    if(reportResults.length===0){toast_('Nenhum modelo/cor selecionado para o relatório',false);return}
     const colecao = rows[0]?.colecao ?? ''
     const w=window.open('','_blank','width=1100,height=900')
     if(!w) return
@@ -616,7 +701,7 @@ ${m.ocItens.length>0?`<div class="section">
 </style>
 </head><body>
 <h1>Relatório de Precificação</h1>
-<p class="sub">Coleção: ${colecao} &nbsp;·&nbsp; ${allResults.length} modelo(s) &nbsp;·&nbsp; Gerado em ${new Date().toLocaleDateString('pt-BR')}</p>
+<p class="sub">Coleção: ${colecao} &nbsp;·&nbsp; ${reportResults.length} modelo(s) &nbsp;·&nbsp; Gerado em ${new Date().toLocaleDateString('pt-BR')}</p>
 <table>
   <thead><tr>
     <th>Código</th><th>Tipo</th><th>Dificuldade</th><th>Custo Tecidos</th><th>Custo Outros</th>
@@ -624,7 +709,7 @@ ${m.ocItens.length>0?`<div class="section">
     <th>Qtd. Peças</th><th>Valor Total</th>
   </tr></thead>
   <tbody>
-  ${allResults.map(m=>`
+  ${reportResults.map(m=>`
     <tr>
       <td class="left">${m.cod}</td>
       <td class="left">${m.tipo}</td>
@@ -644,8 +729,8 @@ ${m.ocItens.length>0?`<div class="section">
   <tfoot>
     <tr style="font-weight:700">
       <td class="left" colspan="11">VALOR TOTAL DO PEDIDO</td>
-      <td>${allResults.reduce((s,m)=>s+m.totalPecas,0)}</td>
-      <td class="price">${R$(allResults.reduce((s,m)=>s+m.valorTotalCliente,0))}</td>
+      <td>${reportResults.reduce((s,m)=>s+m.totalPecas,0)}</td>
+      <td class="price">${R$(reportResults.reduce((s,m)=>s+m.valorTotalCliente,0))}</td>
     </tr>
   </tfoot>
 </table>
@@ -656,59 +741,189 @@ ${m.ocItens.length>0?`<div class="section">
   }
 
   /* ── Relatório para o cliente (sem custos/dificuldade) ── */
-  const printClientReport=()=>{
-    const colecao = rows[0]?.colecao ?? ''
+  const propostaDefault=():PropostaInfo=>{
+    const d=new Date(),pad=(n:number)=>String(n).padStart(2,'0')
+    return{cliente:clientName??'',contato:'',
+      numero:`${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`,
+      validadeDias:15,prazoEntrega:'',condicaoPagamento:'',observacoes:'',ocultarSemQtd:true,
+      frete:OPC_FRETE[0],tag:OPC_TAG[0],transfer:OPC_TRANSFER[0]}
+  }
+  const [prop,setProp]=useState<PropostaInfo>(()=>({...propostaDefault(),...(cfg.proposta??{})}))
+  const abrirProposta=(soSalvar=false)=>{
+    setModoSalvar(soSalvar)
+    if(reportResults.length===0){toast_('Nenhum modelo/cor selecionado para o relatório',false);return}
+    // número novo a cada proposta; o resto vem do que ela preencheu da última vez
+    if(!ativaId){
+      setProp(p=>({...p,cliente:p.cliente||clientName||'',numero:propostaDefault().numero}))
+      setNomeSim(`Simulação ${(cfg.propostas?.length??0)+1}`)
+    }
+    setOpenProposta(true)
+  }
+  const esc=(t:string)=>t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\n/g,'<br>')
+
+  /* ── Proposta comercial para o cliente (sem custos/dificuldade) ── */
+  // Fotografa a seleção atual em linhas com os valores do momento
+  const montarLinhas=(info:PropostaInfo):LinhaProposta[]=>{
+    const r2=(n:number)=>Math.round(n*100)/100
+    return reportResults.filter(m=>!info.ocultarSemQtd||m.totalPecas>0).map(m=>({
+      cod:m.cod,tipo:m.tipo,cores:m.variantesSel.map(v=>({nome:v.nome,qtd:v.qtd})),
+      preco:r2(m.precoReal),qtd:m.totalPecas,total:r2(m.precoReal)*m.totalPecas}))
+  }
+  const imprimirProposta=(p:PropostaSalva)=>{
+    const info=p.info
+    const emissao=new Date(p.atualizadaEm)
+    const validade=new Date(emissao.getTime()+info.validadeDias*86400000)
+    const fmt=(d:Date)=>d.toLocaleDateString('pt-BR')
+    const logo=`${window.location.origin}/logo.png`
+    const cond=[
+      ['Condição de pagamento',info.condicaoPagamento],
+      ['Prazo de entrega',info.prazoEntrega],
+      ['Validade da proposta',`${info.validadeDias} dias (até ${fmt(validade)})`],
+    ].filter(([,v])=>v.trim())
+    const resp=[
+      ['Frete',info.frete??''],
+      ['Tag e prendedor',info.tag??''],
+      ['Transfer',info.transfer??''],
+    ].filter(([,v])=>v.trim())
     const w=window.open('','_blank','width=1100,height=900')
     if(!w) return
     w.document.write(`<!DOCTYPE html><html><head>
 <meta charset="utf-8">
-<title>Proposta de Preços — ${colecao}</title>
+<title>Proposta ${esc(info.numero)} — ${esc(info.cliente||p.colecao)}</title>
 <style>
   *{margin:0;padding:0;box-sizing:border-box}
-  body{font-family:Arial,sans-serif;color:#1a1a1a;padding:32px;font-size:11px}
-  h1{font-size:18px;margin-bottom:4px}
-  p.sub{color:#666;font-size:11px;margin-bottom:16px}
+  body{font-family:Arial,Helvetica,sans-serif;color:#1a1a1a;padding:36px 40px;font-size:11px}
+  .top{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #1a1a1a;padding-bottom:14px}
+  .top img{height:54px}
+  .empresa{text-align:right;font-size:9.5px;color:#555;line-height:1.5}
+  .empresa b{color:#1a1a1a;font-size:10.5px}
+  .titulo{display:flex;justify-content:space-between;align-items:flex-end;margin:22px 0 14px}
+  h1{font-size:20px;letter-spacing:1px;text-transform:uppercase}
+  .num{font-size:10.5px;color:#555;text-align:right;line-height:1.5}
+  .num b{color:#1a1a1a}
+  .cli{display:grid;grid-template-columns:1fr 1fr;gap:6px 24px;background:#f5f3f0;padding:12px 16px;border-radius:4px;margin-bottom:18px}
+  .cli span{display:block;font-size:9px;color:#777;text-transform:uppercase;letter-spacing:.5px}
+  .cli b{font-size:12px}
   table{width:100%;border-collapse:collapse}
-  th,td{border:1px solid #ddd;padding:6px 8px;text-align:right}
-  th{background:#1a1a1a;color:#fff;text-align:center;font-size:10px;text-transform:uppercase;letter-spacing:.5px}
+  th,td{border-bottom:1px solid #e3e3e3;padding:7px 8px;text-align:right;vertical-align:top}
+  th{background:#1a1a1a;color:#fff;text-align:center;font-size:9.5px;text-transform:uppercase;letter-spacing:.5px;border:none}
   td.left{text-align:left}
-  tr:nth-child(even) td{background:#f7f7f7}
-  td.price{font-weight:700;color:#2D6A4F}
-  .footer{margin-top:24px;font-size:10px;color:#999;text-align:center}
-  @media print{body{padding:16px}}
+  td.cores{font-size:10px;color:#444;line-height:1.5}
+  tr:nth-child(even) td{background:#fafafa}
+  tfoot td{font-weight:700;font-size:12px;border-top:2px solid #1a1a1a;border-bottom:none;background:#fff!important}
+  .price{font-weight:700}
+  .box{margin-top:22px;display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  .box h3{font-size:10px;text-transform:uppercase;letter-spacing:.8px;margin-bottom:8px;border-bottom:1px solid #ddd;padding-bottom:4px}
+  .box p{line-height:1.6;font-size:10.5px}
+  .box p span{color:#777}
+  .assin{margin-top:56px;display:grid;grid-template-columns:1fr 1fr;gap:48px;text-align:center;font-size:10px}
+  .assin div{border-top:1px solid #1a1a1a;padding-top:6px}
+  .footer{margin-top:28px;font-size:9px;color:#999;text-align:center}
+  @media print{body{padding:18px 22px}}
 </style>
 </head><body>
-<h1>Proposta de Preços</h1>
-<p class="sub">Coleção: ${colecao} &nbsp;·&nbsp; ${allResults.length} modelo(s) &nbsp;·&nbsp; Gerado em ${new Date().toLocaleDateString('pt-BR')}</p>
+<div class="top">
+  <img src="${logo}" alt="Samanta Gomes" onerror="this.style.display='none'">
+  <div class="empresa">
+    <b>Samanta Gomes Fashion Office Ltda</b><br>
+    CNPJ 45.966.999/0001-66<br>
+    Av. Julio Antonio Thurler, 227, sala 301 — Olaria, Nova Friburgo/RJ<br>
+    samantafashionoffice.com.br &nbsp;·&nbsp; @samantagomesoffice
+  </div>
+</div>
+<div class="titulo">
+  <h1>Proposta Comercial</h1>
+  <div class="num">Proposta nº <b>${esc(info.numero)}</b><br>Emitida em ${fmt(emissao)}</div>
+</div>
+<div class="cli">
+  <div><span>Cliente</span><b>${esc(info.cliente||'—')}</b></div>
+  <div><span>Coleção</span><b>${esc(p.colecao||'—')}</b></div>
+  ${info.contato.trim()?`<div><span>A/C</span><b>${esc(info.contato)}</b></div>`:''}
+  <div><span>Resumo</span><b>${p.linhas.length} modelo(s) · ${p.totalPecas} peças</b></div>
+</div>
 <table>
   <thead><tr>
-    <th>Código</th><th>Tipo</th><th>Preço de Venda</th><th>Qtd. Peças</th><th>Valor Total</th>
+    <th>Referência</th><th>Produto</th><th>Cores (qtd.)</th><th>Preço unit.</th><th>Qtd.</th><th>Total</th>
   </tr></thead>
   <tbody>
-  ${allResults.map(m=>`
+  ${p.linhas.map(m=>`
     <tr>
-      <td class="left">${m.cod}</td>
-      <td class="left">${m.tipo}</td>
-      <td class="price">${R$(m.precoReal)}</td>
-      <td>${m.totalPecas}</td>
-      <td class="price">${R$(m.valorTotalCliente)}</td>
+      <td class="left"><b>${m.cod}</b></td>
+      <td class="left">${esc(m.tipo)}</td>
+      <td class="left cores">${m.cores.map(v=>`${esc(v.nome)} (${v.qtd})`).join('<br>')}</td>
+      <td class="price">${R$(m.preco)}</td>
+      <td>${m.qtd}</td>
+      <td class="price">${R$(m.total)}</td>
     </tr>`).join('')}
   </tbody>
   <tfoot>
-    <tr style="font-weight:700">
-      <td class="left" colspan="3">VALOR TOTAL DO PEDIDO</td>
-      <td>${allResults.reduce((s,m)=>s+m.totalPecas,0)}</td>
-      <td class="price">${R$(allResults.reduce((s,m)=>s+m.valorTotalCliente,0))}</td>
+    <tr>
+      <td class="left" colspan="4">VALOR TOTAL DO PEDIDO</td>
+      <td>${p.totalPecas}</td>
+      <td>${R$(p.totalValor)}</td>
     </tr>
   </tfoot>
 </table>
-<div class="footer">Samanta Gomes Fashion Office &nbsp;·&nbsp; Gerado em ${new Date().toLocaleDateString('pt-BR')}</div>
-<script>setTimeout(()=>window.print(),300)</script>
+<div class="box">
+  <div>
+    <h3>Condições comerciais</h3>
+    ${cond.map(([k,v])=>`<p><span>${k}:</span> ${esc(v)}</p>`).join('')}
+  </div>
+  <div>
+    <h3>Responsabilidades</h3>
+    ${resp.map(([k,v])=>`<p><span>${k}:</span> ${esc(v)}</p>`).join('')}
+  </div>
+</div>
+${info.observacoes.trim()?`<div class="box" style="grid-template-columns:1fr"><div><h3>Informações complementares</h3><p>${esc(info.observacoes)}</p></div></div>`:''}
+<div class="assin">
+  <div>Samanta Gomes Fashion Office</div>
+  <div>De acordo — ${esc(info.cliente||'Cliente')}</div>
+</div>
+<div class="footer">Valores em reais (R$). Proposta nº ${esc(info.numero)} · emitida em ${fmt(emissao)}.</div>
+<script>window.onload=()=>setTimeout(()=>window.print(),400)</script>
 </body></html>`)
     w.document.close()
   }
+  // Salva (nova ou atualiza a ativa) e abre o PDF
+  const salvarEGerar=(comoNova:boolean,gerarPdf=true)=>{
+    const linhas=montarLinhas(prop)
+    if(linhas.length===0){toast_('Nenhum modelo com quantidade para a proposta',false);return}
+    const agora=new Date().toISOString()
+    const lista=cfg.propostas??[]
+    const existente=!comoNova&&ativaId?lista.find(x=>x.id===ativaId):undefined
+    const salva:PropostaSalva={
+      id:existente?.id??uid(),
+      nome:(nomeSim.trim()||existente?.nome||`Simulação ${lista.length+1}`),
+      criadaEm:existente?.criadaEm??agora, atualizadaEm:agora,
+      exclVar:[...exclVar], info:prop, colecao:rows[0]?.colecao??'',
+      linhas, totalPecas:linhas.reduce((s,m)=>s+m.qtd,0), totalValor:linhas.reduce((s,m)=>s+m.total,0),
+    }
+    setCfg(c=>{
+      const l=c.propostas??[]
+      return{...c,proposta:prop,
+        propostas:existente?l.map(x=>x.id===salva.id?salva:x):[...l,salva]}
+    })
+    setAtivaId(salva.id)
+    setOpenProposta(false)
+    toast_(`✓ "${salva.nome}" salva — veja em Propostas salvas`)
+    if(gerarPdf) imprimirProposta(salva)
+  }
+  const carregarProposta=(p:PropostaSalva)=>{
+    setExclCod(new Set()); setExclVar(new Set(p.exclVar))
+    setProp({...propostaDefault(),...p.info}); setAtivaId(p.id); setNomeSim(p.nome)
+    setOpenSalvas(false); setOpenMontar(true)
+    toast_(`Editando "${p.nome}" — ajuste modelos/cores e gere a proposta de novo`)
+  }
+  const excluirProposta=(p:PropostaSalva)=>{
+    if(!window.confirm(`Excluir "${p.nome}"? Isso não pode ser desfeito.`)) return
+    setCfg(c=>({...c,propostas:(c.propostas??[]).filter(x=>x.id!==p.id)}))
+    if(ativaId===p.id){setAtivaId(null);setNomeSim('')}
+  }
+  const sairDaProposta=()=>{setAtivaId(null);setNomeSim('');setExclVar(new Set());setExclCod(new Set())}
+  const propostaAtiva=(cfg.propostas??[]).find(x=>x.id===ativaId)
 
   const exportPricingExcel=async()=>{
+    if(reportResults.length===0){toast_('Nenhum modelo/cor selecionado para o relatório',false);return}
     const ExcelJS=(await import('exceljs')).default
     const colecao = rows[0]?.colecao ?? ''
     const wb=new ExcelJS.Workbook()
@@ -739,7 +954,7 @@ ${m.ocItens.length>0?`<div class="section">
       cell.alignment={horizontal:'center',vertical:'middle'}
     })
 
-    allResults.forEach((m,i)=>{
+    reportResults.forEach((m,i)=>{
       const r=ws.addRow({
         cod:m.cod, tipo:m.tipo,
         dif:m.dif==='FACIL'?'Fácil':m.dif==='MEDIO'?'Médio':'Difícil',
@@ -763,8 +978,8 @@ ${m.ocItens.length>0?`<div class="section">
 
     const totalRow=ws.addRow({
       tipo:'VALOR TOTAL DO PEDIDO',
-      totalPecas:allResults.reduce((s,m)=>s+m.totalPecas,0),
-      valorTotalCliente:allResults.reduce((s,m)=>s+m.valorTotalCliente,0),
+      totalPecas:reportResults.reduce((s,m)=>s+m.totalPecas,0),
+      valorTotalCliente:reportResults.reduce((s,m)=>s+m.valorTotalCliente,0),
     })
     totalRow.eachCell((cell,col)=>{
       cell.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFE0E0E0'}}
@@ -828,18 +1043,253 @@ ${m.ocItens.length>0?`<div class="section">
           style={{background:C.greenBg,border:`1px solid ${C.green}`,color:C.green}}>
           <FileSpreadsheet size={13}/> Relatório Geral (Excel)
         </button>
-        <button onClick={printClientReport}
+        <button onClick={()=>abrirProposta(false)}
           className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium"
           style={{background:C.purpleBg,border:`1px solid ${C.purple}`,color:C.purple}}>
           <Printer size={13}/> Proposta para Cliente (PDF)
         </button>
-        <button onClick={()=>setOpenSettings(s=>!s)}
+        <button onClick={()=>setOpenSalvas(s=>!s)}
           className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm ml-auto"
+          style={{color:C.text,border:`1px solid ${C.border}`,background:openSalvas?C.purpleBg:'transparent'}}>
+          {openSalvas?<ChevronUp size={13}/>:<ChevronDown size={13}/>} Propostas salvas ({cfg.propostas?.length??0})
+        </button>
+        <button onClick={()=>setOpenMontar(s=>!s)}
+          className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium"
+          style={{background:openMontar?C.purple:C.purpleBg,border:`1px solid ${C.purple}`,color:openMontar?'#fff':C.purpleLt}}>
+          {openMontar?<ChevronUp size={13}/>:<ChevronDown size={13}/>} Escolher modelos e cores
+        </button>
+        <button onClick={()=>setOpenSettings(s=>!s)}
+          className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm"
           style={{color:C.muted,border:`1px solid ${C.border}`}}>
           {openSettings?<ChevronUp size={13}/>:<ChevronDown size={13}/>} Configurações
         </button>
+        {propostaAtiva&&<p className="text-xs w-full flex items-center gap-3" style={{color:C.yellow}}>
+          ✎ Editando a proposta salva “{propostaAtiva.nome}”
+          <button onClick={sairDaProposta} className="underline" style={{color:C.teal}}>Sair (voltar para tudo marcado)</button>
+        </p>}
+        {selecaoParcial&&<p className="text-xs w-full" style={{color:C.yellow}}>
+          Relatórios com seleção: {reportResults.length} de {allResults.length} modelo(s) · {reportResults.reduce((s,r)=>s+r.totalPecas,0)} peças
+        </p>}
         {toast&&<p className="text-xs w-full" style={{color:toast.ok?C.teal:C.pink}}>{toast.msg}</p>}
       </div>
+
+      {/* ── Preços de tecido diferentes na planilha nova ── */}
+      {difTecidos.length>0&&(
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{background:'rgba(0,0,0,.6)'}}>
+          <div className="rounded-2xl p-6 w-full max-w-2xl flex flex-col gap-4 max-h-[90vh] overflow-y-auto"
+            style={{background:C.surface,border:`1px solid ${C.border}`}}>
+            <div>
+              <h2 className="text-lg font-semibold" style={{color:C.text}}>A planilha tem preços de tecido diferentes</h2>
+              <p className="text-xs" style={{color:C.muted}}>Marque os que devem ser trocados pelo valor da planilha. Os desmarcados ficam como estão no app.</p>
+            </div>
+            <div className="flex flex-col gap-2">
+              {difTecidos.map((d,i)=>(
+                <label key={d.nome} className="flex items-center gap-3 rounded-lg px-3 py-2 cursor-pointer"
+                  style={{background:C.bg,border:`1px solid ${d.aplicar?C.purple:C.border}`}}>
+                  <input type="checkbox" checked={d.aplicar} style={{accentColor:C.purple}}
+                    onChange={()=>setDifTecidos(l=>l.map((x,j)=>j===i?{...x,aplicar:!x.aplicar}:x))}/>
+                  <span className="flex-1 text-sm" style={{color:C.text}}>{d.nome}</span>
+                  <span className="text-xs line-through" style={{color:C.muted}}>{R$(d.atual.preco)}/{d.atual.unidade==='metro'?'m':'kg'}</span>
+                  <span className="text-xs">→</span>
+                  <span className="text-sm font-semibold" style={{color:C.yellow}}>{R$(d.novo.preco)}/{d.novo.unidade==='metro'?'m':'kg'}</span>
+                </label>
+              ))}
+            </div>
+            <div className="flex justify-end gap-2">
+              <button onClick={()=>{setDifTecidos([]);toast_('Preços do app mantidos.')}} className="px-4 py-2 rounded-lg text-sm"
+                style={{color:C.muted,border:`1px solid ${C.border}`}}>Manter todos do app</button>
+              <button onClick={aplicarDifTecidos} className="px-4 py-2 rounded-lg text-sm font-semibold"
+                style={{background:C.purple,color:'#fff'}}>Atualizar marcados</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Propostas salvas ── */}
+      {openSalvas&&(
+        <div className="rounded-xl p-4 flex flex-col gap-2"
+          style={{background:C.surface2,border:`1px solid ${C.border}`}}>
+          {(cfg.propostas??[]).length===0&&
+            <p className="text-sm" style={{color:C.muted}}>Nenhuma proposta salva ainda. Toda proposta gerada fica guardada aqui.</p>}
+          {[...(cfg.propostas??[])].reverse().map(p=>(
+            <div key={p.id} className="flex items-center gap-3 flex-wrap rounded-lg px-3 py-2"
+              style={{background:ativaId===p.id?C.purpleBg:C.bg,border:`1px solid ${ativaId===p.id?C.purple:C.border}`}}>
+              <div className="flex-1 min-w-[220px]">
+                <p className="text-sm font-semibold" style={{color:C.text}}>{p.nome}</p>
+                <p className="text-xs" style={{color:C.muted}}>
+                  Nº {p.info.numero} · {p.info.cliente||'—'} · {new Date(p.atualizadaEm).toLocaleDateString('pt-BR')} ·{' '}
+                  {p.linhas.length} modelo(s) · {p.totalPecas} pç · {R$(p.totalValor)}
+                </p>
+              </div>
+              <button onClick={()=>imprimirProposta(p)} className="text-xs px-3 py-1.5 rounded-lg"
+                style={{color:C.text,border:`1px solid ${C.border}`}} title="Abre o PDF exatamente como foi salvo">PDF</button>
+              <button onClick={()=>carregarProposta(p)} className="text-xs px-3 py-1.5 rounded-lg"
+                style={{color:'#fff',background:C.purple}} title="Carrega a seleção e as condições para editar ou criar outra a partir dela">Abrir / editar</button>
+              <button onClick={()=>excluirProposta(p)} className="text-xs px-2 py-1.5 rounded-lg"
+                style={{color:C.pink,border:`1px solid ${C.border}`}}>Excluir</button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* ── Dados da proposta comercial ── */}
+      {openProposta&&(()=>{
+        const semQtd=reportResults.filter(m=>m.totalPecas===0)
+        const inp="w-full rounded-lg px-3 py-2 text-sm outline-none"
+        const st={background:C.bg,border:`1px solid ${C.border}`,color:C.text}
+        const lab="text-xs uppercase tracking-wide mb-1 block"
+        return(
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{background:'rgba(0,0,0,.6)'}}
+          onClick={()=>setOpenProposta(false)}>
+          <div className="rounded-2xl p-6 w-full max-w-2xl flex flex-col gap-4 max-h-[90vh] overflow-y-auto"
+            style={{background:C.surface,border:`1px solid ${C.border}`}} onClick={e=>e.stopPropagation()}>
+            <div>
+              <h2 className="text-lg font-semibold" style={{color:C.text}}>{modoSalvar?'Salvar simulação':'Proposta para Cliente'}</h2>
+              <p className="text-xs" style={{color:C.muted}}>Preencha o que deve sair no PDF. Fica salvo para a próxima proposta.</p>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="col-span-2"><span className={lab} style={{color:C.muted}}>Nome desta simulação (só pra você)</span>
+                <input className={inp} style={st} value={nomeSim} placeholder="Ex.: Simulação 2 — só cores escuras"
+                  onChange={e=>setNomeSim(e.target.value)}/></label>
+              <label><span className={lab} style={{color:C.muted}}>Cliente</span>
+                <input className={inp} style={st} value={prop.cliente} onChange={e=>setProp(p=>({...p,cliente:e.target.value}))}/></label>
+              <label><span className={lab} style={{color:C.muted}}>A/C (contato)</span>
+                <input className={inp} style={st} value={prop.contato} placeholder="Opcional" onChange={e=>setProp(p=>({...p,contato:e.target.value}))}/></label>
+              <label><span className={lab} style={{color:C.muted}}>Nº da proposta</span>
+                <input className={inp} style={st} value={prop.numero} onChange={e=>setProp(p=>({...p,numero:e.target.value}))}/></label>
+              <label><span className={lab} style={{color:C.muted}}>Validade (dias)</span>
+                <input type="number" min={1} className={inp} style={st} value={prop.validadeDias}
+                  onChange={e=>setProp(p=>({...p,validadeDias:Math.max(1,Number(e.target.value)||1)}))}/></label>
+              <label className="col-span-2"><span className={lab} style={{color:C.muted}}>Prazo de entrega</span>
+                <input className={inp} style={st} value={prop.prazoEntrega} placeholder="Ex.: 45 dias após aprovação e pagamento do sinal"
+                  onChange={e=>setProp(p=>({...p,prazoEntrega:e.target.value}))}/></label>
+              <label className="col-span-2"><span className={lab} style={{color:C.muted}}>Condição de pagamento</span>
+                <input className={inp} style={st} value={prop.condicaoPagamento} placeholder="Ex.: 50% de sinal + 50% na entrega, via PIX"
+                  onChange={e=>setProp(p=>({...p,condicaoPagamento:e.target.value}))}/></label>
+              <label><span className={lab} style={{color:C.muted}}>Frete</span>
+                <select className={inp} style={st} value={prop.frete??OPC_FRETE[0]}
+                  onChange={e=>setProp(p=>({...p,frete:e.target.value}))}>
+                  {OPC_FRETE.map(o=><option key={o}>{o}</option>)}</select></label>
+              <label><span className={lab} style={{color:C.muted}}>Transfer</span>
+                <select className={inp} style={st} value={prop.transfer??OPC_TRANSFER[0]}
+                  onChange={e=>setProp(p=>({...p,transfer:e.target.value}))}>
+                  {OPC_TRANSFER.map(o=><option key={o}>{o}</option>)}</select></label>
+              <label className="col-span-2"><span className={lab} style={{color:C.muted}}>Tag e prendedor de tag</span>
+                <select className={inp} style={st} value={prop.tag??OPC_TAG[0]}
+                  onChange={e=>setProp(p=>({...p,tag:e.target.value}))}>
+                  {OPC_TAG.map(o=><option key={o}>{o}</option>)}</select></label>
+              <label className="col-span-2"><span className={lab} style={{color:C.muted}}>Informações complementares</span>
+                <textarea rows={4} className={inp} style={st} value={prop.observacoes}
+                  placeholder="Ex.: Grade P ao GG. Embalagem individual. Aprovação da peça-piloto antes do corte."
+                  onChange={e=>setProp(p=>({...p,observacoes:e.target.value}))}/></label>
+            </div>
+            {semQtd.length>0&&(
+              <label className="flex items-start gap-2 text-sm rounded-lg p-3 cursor-pointer"
+                style={{background:C.bg,border:`1px solid ${C.yellow}`,color:C.text}}>
+                <input type="checkbox" className="mt-1" checked={prop.ocultarSemQtd} style={{accentColor:C.purple}}
+                  onChange={e=>setProp(p=>({...p,ocultarSemQtd:e.target.checked}))}/>
+                <span>Deixar de fora os modelos <b>sem quantidade</b> ({semQtd.map(m=>m.cod).join(', ')}).
+                  <span className="block text-xs" style={{color:C.muted}}>Para incluir, preencha a quantidade a cortar na aba Dados.</span></span>
+              </label>
+            )}
+            <div className="flex justify-end gap-2">
+              <button onClick={()=>setOpenProposta(false)} className="px-4 py-2 rounded-lg text-sm"
+                style={{color:C.muted,border:`1px solid ${C.border}`}}>Cancelar</button>
+              {propostaAtiva&&(
+                <button onClick={()=>salvarEGerar(true,!modoSalvar)} className="px-4 py-2 rounded-lg text-sm"
+                  style={{color:C.text,border:`1px solid ${C.purple}`}}>
+                  {modoSalvar?'Salvar como nova simulação':'Salvar como nova + PDF'}</button>
+              )}
+              <button onClick={()=>salvarEGerar(false,!modoSalvar)} className="px-4 py-2 rounded-lg text-sm font-semibold"
+                style={{background:C.purple,color:'#fff'}}>
+                {modoSalvar
+                  ?(propostaAtiva?`Salvar alterações em "${propostaAtiva.nome}"`:'💾 Salvar simulação')
+                  :(propostaAtiva?`Atualizar "${propostaAtiva.nome}" + PDF`:'Salvar e gerar PDF')}</button>
+            </div>
+          </div>
+        </div>
+        )
+      })()}
+
+      {/* ── Escolher modelos e cores do relatório (tabela única) ── */}
+      {openMontar&&(
+        <div className="rounded-xl p-4 flex flex-col gap-3"
+          style={{background:C.surface2,border:`1px solid ${C.border}`}}>
+          <div className="flex items-center gap-3 flex-wrap">
+            <p className="text-sm" style={{color:C.text}}>
+              Desmarque o que <b>não</b> vai no relatório. Clique no nome da cor para tirar/voltar a coluna inteira.
+            </p>
+            <button onClick={()=>{setExclCod(new Set());setExclVar(new Set())}}
+              className="text-xs underline" style={{color:C.teal}}>Marcar tudo</button>
+            <button onClick={()=>{setExclCod(new Set());setExclVar(new Set(allResults.flatMap(r=>r.variantes.map(v=>`${r.cod}::${v.nome}`))))}}
+              className="text-xs underline" style={{color:C.pink}}>Desmarcar tudo</button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="text-sm" style={{borderCollapse:'collapse'}}>
+              <thead>
+                <tr>
+                  <th className="text-left px-3 py-2 text-xs uppercase" style={{color:C.muted,borderBottom:`1px solid ${C.border}`}}>Modelo</th>
+                  {coresColecao.map(c=>{
+                    const ks=allResults.flatMap(r=>r.variantes.filter(v=>normCor(v.nome)===c.key).map(v=>`${r.cod}::${v.nome}`))
+                    const on=ks.some(k=>!exclVar.has(k))
+                    return(
+                      <th key={c.key} onClick={()=>toggleCorColuna(c.key)}
+                        className="px-2 py-2 text-xs cursor-pointer whitespace-nowrap"
+                        title="Clique para tirar/voltar esta cor em todos os modelos"
+                        style={{color:on?C.text:C.muted,borderBottom:`1px solid ${C.border}`,
+                          textDecoration:on?'none':'line-through'}}>
+                        {c.nome}
+                      </th>
+                    )
+                  })}
+                </tr>
+              </thead>
+              <tbody>
+                {allResults.map(r=>{
+                  const ks=r.variantes.map(v=>`${r.cod}::${v.nome}`)
+                  const rowOn=ks.some(k=>!exclVar.has(k))
+                  return(
+                    <tr key={r.cod} style={{borderBottom:`1px solid ${C.border}`}}>
+                      <td className="px-3 py-1.5 whitespace-nowrap">
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input type="checkbox" checked={rowOn} style={{accentColor:C.purple}}
+                            onChange={()=>setExclVar(s=>{const n=new Set(s);ks.forEach(k=>rowOn?n.add(k):n.delete(k));return n})}/>
+                          <span className="font-mono text-xs" style={{color:C.muted}}>{r.cod}</span>
+                          <span style={{color:rowOn?C.text:C.muted}}>{r.tipo}</span>
+                        </label>
+                      </td>
+                      {coresColecao.map(c=>{
+                        const v=r.variantes.find(x=>normCor(x.nome)===c.key)
+                        if(!v) return <td key={c.key} className="text-center" style={{color:C.border}}>—</td>
+                        const k=`${r.cod}::${v.nome}`
+                        const on=!exclVar.has(k)
+                        return(
+                          <td key={c.key} className="text-center px-2 py-1.5">
+                            <label className="flex flex-col items-center cursor-pointer">
+                              <input type="checkbox" checked={on} style={{accentColor:C.purple}}
+                                onChange={()=>setExclVar(s=>toggleSet(s,k))}/>
+                              <span className="text-[10px]" style={{color:on?C.muted:C.border}}>{v.qtd}</span>
+                            </label>
+                          </td>
+                        )
+                      })}
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+          <div className="flex items-center gap-3 flex-wrap">
+          <button onClick={()=>abrirProposta(true)} className="px-4 py-2 rounded-lg text-sm font-semibold"
+            style={{background:C.purple,color:'#fff'}}>
+            💾 {propostaAtiva?`Salvar alterações em "${propostaAtiva.nome}"`:'Salvar simulação'}</button>
+          <p className="text-xs" style={{color:C.yellow}}>
+            Vai no relatório: {reportResults.length} modelo(s) · {reportResults.reduce((s,r)=>s+r.totalPecas,0)} peças ·{' '}
+            {R$(reportResults.reduce((s,r)=>s+r.valorTotalCliente,0))}
+          </p>
+          </div>
+        </div>
+      )}
 
       {/* ── Configurações (colapsível) ── */}
       {openSettings&&(
@@ -952,13 +1402,18 @@ ${m.ocItens.length>0?`<div class="section">
       )}
 
       {/* ═══ ÁREA PRINCIPAL: FICHAS DE CUSTO ═══════════════ */}
-      <div className="flex gap-4" style={{minHeight:0}}>
+      <div className="flex gap-4 items-start">
 
-        {/* Lista de modelos (esquerda) */}
-        <div className="flex flex-col gap-1 shrink-0" style={{width:200}}>
+        {/* Lista de modelos (esquerda) — acompanha a rolagem da página */}
+        <div className="flex flex-col gap-1 shrink-0 sticky top-4 overflow-y-auto pr-1"
+          style={{width:200,maxHeight:'calc(100vh - 32px)'}}>
           <p className="text-xs uppercase tracking-wide mb-1" style={{color:C.muted}}>Modelos</p>
           {allResults.map(r=>(
-            <button key={r.cod} onClick={()=>setSelectedCod(r.cod)}
+            <button key={r.cod} onClick={()=>{
+              setSelectedCod(r.cod)
+              const el=document.getElementById('ficha-custo')
+              if(el&&el.getBoundingClientRect().top<0) el.scrollIntoView({behavior:'smooth',block:'start'})
+            }}
               className="flex flex-col items-start px-3 py-2 rounded-lg text-left transition-all"
               style={{
                 background:selectedCod===r.cod?C.purpleBg:C.surface,
@@ -981,7 +1436,7 @@ ${m.ocItens.length>0?`<div class="section">
           const cod=currentResult.cod
           const colecao=currentModel[1][0]?.colecao??''
           return(
-            <div className="flex-1 min-w-0 rounded-xl overflow-hidden"
+            <div id="ficha-custo" className="flex-1 min-w-0 rounded-xl overflow-hidden scroll-mt-4"
               style={{border:`1px solid ${C.border}`}}>
 
               {/* Header da ficha */}
@@ -1018,7 +1473,7 @@ ${m.ocItens.length>0?`<div class="section">
                 </div>
               </div>
 
-              <div className="overflow-y-auto" style={{maxHeight:'calc(100vh - 360px)'}}>
+              <div>
 
                 {/* ── Matéria Prima ── */}
                 <div>
