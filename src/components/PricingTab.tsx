@@ -170,7 +170,18 @@ export default function PricingTab({rows,plmData,importId,initialConfig,onConfig
         tecidos:p.tecidos??{},
       }
     }
-    // Tenta versão atual, depois versões anteriores para migrar dados
+    // Tenta versão atual, depois versões anteriores para migrar dados — mas só
+    // aproveita daqui as configurações de verdade GLOBAIS (coeficientes de
+    // mão de obra, custo de corte/minuto, despesas, outros custos "todos os
+    // produtos"). tecidos/outrosCustos/dificuldade são indexados por nome de
+    // tecido ou Tipo Peça ("Top", "Bermuda"...), que se repete entre
+    // clientes diferentes — herdar esses campos do último projeto aberto
+    // fazia um projeto novo nascer com aviamento/preço de tecido de OUTRO
+    // cliente que por acaso tem peça do mesmo tipo (ex.: "Transfer Storm"
+    // de um projeto vazando pro "Top" de um projeto de lingerie sem relação
+    // nenhuma). nrOp/precoReal são por código de modelo — também por
+    // projeto, nunca globais. Começam vazios; o import do PLM desse projeto
+    // é quem deve preenchê-los, não o cofre do projeto anterior.
     for(const key of ['prec-v9','prec-v8','prec-v7','prec-v6','prec-v5','precificacao-v4','precificacao-v3']){
       try{
         const s=localStorage.getItem(key)
@@ -178,12 +189,13 @@ export default function PricingTab({rows,plmData,importId,initialConfig,onConfig
           const p=JSON.parse(s)
           return{...DEFAULT,...p,
             base:{...BASE_DEFAULT,...(p.base??{})},
-            outrosCustos:p.outrosCustos??{},
+            outrosCustos:{},
             outrosCustosGlobais:p.outrosCustosGlobais??OC_GLOBAL_DEFAULT,
-            nrOp:p.nrOp??{},
-            precoReal:p.precoReal??{},
-            // Migra aviamentos/embalagem antigos para outrosCustos se existirem
-            tecidos:p.tecidos??{},
+            nrOp:{},
+            precoReal:{},
+            tecidos:{},
+            dificuldade:{},
+            lastPlmImportId:undefined,
           }
         }
       }catch{}
