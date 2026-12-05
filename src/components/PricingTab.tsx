@@ -782,77 +782,64 @@ ${m.ocItens.length>0?`<div class="section">
     const totalPecas=reportResults.reduce((s,m)=>s+m.totalPecas,0)
     const nCores=new Set(reportResults.flatMap(m=>m.variantesSel.map(v=>v.nome.trim().toLowerCase()))).size
 
-    // tecidos agrupados por tecido, com subtotal quando tem mais de uma cor
-    const linhasTec=[...new Set(tecs.map(t=>t.tecido))].map(nome=>{
-      const ls=tecs.filter(t=>t.tecido===nome)
-      const rowsHtml=ls.map(t=>`<tr><td class="l">${esc(t.tecido)}</td><td class="l">${esc(t.cor)}</td><td>${t.pecas}</td><td>${qtd(t.qt)} ${t.un}</td><td>${brlUnit(t.preco)}/${t.un}</td><td class="b">${brl(t.valor)}</td></tr>`).join('')
-      // subtotal por tecido só quando há mais de um tecido (senão repete o subtotal geral)
-      if(ls.length<2||tecs.every(t=>t.tecido===nome)) return rowsHtml
-      const un=ls[0].un,mesmaUn=ls.every(t=>t.un===un)
-      return rowsHtml+`<tr class="sub"><td class="l" colspan="3">Total ${esc(nome)}</td><td>${mesmaUn?`${qtd(ls.reduce((s,t)=>s+t.qt,0))} ${un}`:''}</td><td></td><td>${brl(ls.reduce((s,t)=>s+t.valor,0))}</td></tr>`
-    }).join('')
+    const chips=(m:typeof reportResults[number])=>m.variantesSel.map(v=>`<span class="cor">${esc(v.nome)} · ${v.qtd}</span>`).join('')
 
+    // 1. Resumo do pedido: o que vai ser produzido e quanto custa o material de cada modelo
     const resumoModelos=reportResults.map(m=>`<tr>
-      <td class="l b">${esc(m.cod)}</td><td class="l">${esc(m.tipo)}</td>
-      <td class="l">${m.variantesSel.map(v=>`<span class="cor">${esc(v.nome)} · ${v.qtd}</span>`).join('')}</td>
+      <td class="l"><span class="muted">Ref. ${esc(m.cod)}</span><br><b>${esc(m.tipo)}</b></td>
+      <td class="l">${chips(m)}</td>
       <td>${m.totalPecas}</td><td>${brl(m.custoMP)}</td><td class="b">${brl(m.custoMP*m.totalPecas)}</td></tr>`).join('')
 
+    // 2. Composição de UMA peça de cada modelo (sem totais do pedido)
     const fichas=reportResults.map(m=>{
-      const linhaTec=m.tecidoItens.map(t=>{const un=unTec(t.unidade);return `<tr><td class="l">${esc(t.tecido)}</td><td>${qtd(t.consumo)} ${un}</td><td>${brlUnit(t.preco)}/${un}</td><td>${brl(t.consumo*t.preco)}</td><td>${qtd(t.consumo*m.totalPecas)} ${un}</td><td class="b">${brl(t.consumo*t.preco*m.totalPecas)}</td></tr>`}).join('')
-      const linhaAv=m.ocItens.map(i=>{const un=unAv(i.unidade);return `<tr><td class="l">${esc(i.nome)}</td><td>${qtd(i.qtd)} ${un}</td><td>${brlUnit(i.preco)}/${un}</td><td>${brl(i.qtd*i.preco)}</td><td>${qtd(i.qtd*m.totalPecas)} ${un}</td><td class="b">${brl(i.qtd*i.preco*m.totalPecas)}</td></tr>`}).join('')
-      const porCor=m.variantesSel.map(v=>`<tr>
-        <td class="l b">${esc(v.nome)}</td><td>${v.qtd}</td>
-        <td class="l">${m.tecidoItens.map(t=>`${esc(t.tecido)} ${esc(corTecido(m.cod,v.nome,t.tecido))}: <b>${qtd(t.consumo*v.qtd)} ${unTec(t.unidade)}</b>`).join('<br>')}</td>
-        <td>${brl(m.custoTecido*v.qtd)}</td><td>${brl(m.custoOC*v.qtd)}</td><td class="b">${brl(m.custoMP*v.qtd)}</td></tr>`).join('')
+      const cores=m.variantesSel.map(v=>v.nome)
+      const linhaTec=m.tecidoItens.map(t=>{const un=unTec(t.unidade)
+        const coresTec=[...new Set(cores.map(c=>corTecido(m.cod,c,t.tecido)))]
+        return `<tr><td class="l">${esc(t.tecido)}<br><span class="muted">${coresTec.map(esc).join(', ')}</span></td><td>${qtd(t.consumo)} ${un}</td><td>${brlUnit(t.preco)}/${un}</td><td class="b">${brl(t.consumo*t.preco)}</td></tr>`}).join('')
+      const linhaAv=m.ocItens.map(i=>{const un=unAv(i.unidade);return `<tr><td class="l">${esc(i.nome)}</td><td>${qtd(i.qtd)} ${un}</td><td>${brlUnit(i.preco)}/${un}</td><td class="b">${brl(i.qtd*i.preco)}</td></tr>`}).join('')
       return `<div class="modelo">
         <div class="cab"><div><div class="ref">Ref. ${esc(m.cod)}</div><b>${esc(m.tipo)}</b></div>
-          <div class="pecas"><b>${m.totalPecas}</b> peças<br>${m.variantesSel.map(v=>`<span class="cor">${esc(v.nome)} · ${v.qtd}</span>`).join('')}</div></div>
+          <div class="pecas">Material por peça<br><b>${brl(m.custoMP)}</b></div></div>
         <div class="corpo">
-          <div class="rot">Materiais por peça e total do modelo</div>
           <table>
-            <thead><tr><th class="l">Material</th><th>Consumo/peça</th><th>Preço unit.</th><th>Valor/peça</th><th>Qtd. total</th><th>Valor total</th></tr></thead>
-            <tbody>${m.tecidoItens.length?`<tr class="grupo"><td class="l" colspan="6">Tecidos</td></tr>${linhaTec}`:''}${m.ocItens.length?`<tr class="grupo"><td class="l" colspan="6">Aviamentos</td></tr>${linhaAv}`:''}</tbody>
-            <tfoot><tr><td class="l">Matéria-prima</td><td></td><td></td><td>${brl(m.custoMP)}</td><td></td><td>${brl(m.custoMP*m.totalPecas)}</td></tr></tfoot>
-          </table>
-          <div class="rot">Por cor</div>
-          <table>
-            <thead><tr><th class="l">Cor</th><th>Peças</th><th class="l">Tecido</th><th>Tecidos</th><th>Aviamentos</th><th>Total</th></tr></thead>
-            <tbody>${porCor}</tbody>
+            <thead><tr><th class="l">Material</th><th>Consumo por peça</th><th>Preço unit.</th><th>Valor por peça</th></tr></thead>
+            <tbody>${m.tecidoItens.length?`<tr class="grupo"><td class="l" colspan="4">Tecidos</td></tr>${linhaTec}`:''}${m.ocItens.length?`<tr class="grupo"><td class="l" colspan="4">Aviamentos</td></tr>${linhaAv}`:''}</tbody>
+            <tfoot><tr><td class="l" colspan="3">Total de material por peça</td><td>${brl(m.custoMP)}</td></tr></tfoot>
           </table>
         </div></div>`
     }).join('')
 
+    // 3. Materiais para o pedido inteiro (lista de compras)
+    const linhasAv=avs.map(a=>`<tr><td class="l">${esc(a.nome)}</td><td class="l muted">—</td><td>${qtd(a.qt)} ${a.un}</td><td>${brlUnit(a.preco)}/${a.un}</td><td class="b">${brl(a.valor)}</td></tr>`).join('')
+    const linhasTecPedido=tecs.map(t=>`<tr><td class="l">${esc(t.tecido)}</td><td class="l">${esc(t.cor)}</td><td>${qtd(t.qt)} ${t.un}</td><td>${brlUnit(t.preco)}/${t.un}</td><td class="b">${brl(t.valor)}</td></tr>`).join('')
+
     const corpo=`
-<h2>Resumo por modelo <small>valores de matéria-prima</small></h2>
+<h2>1. Resumo do pedido</h2>
 <table>
-  <thead><tr><th class="l">Ref.</th><th class="l">Produto</th><th class="l">Cores · peças</th><th>Peças</th><th>Material/peça</th><th>Total</th></tr></thead>
+  <thead><tr><th class="l">Modelo</th><th class="l">Cores · peças</th><th>Peças</th><th>Material por peça</th><th>Total de material</th></tr></thead>
   <tbody>${resumoModelos}</tbody>
-  <tfoot><tr><td class="l" colspan="3">Total do pedido</td><td>${totalPecas}</td><td></td><td>${brl(somaTec+somaAv)}</td></tr></tfoot>
+  <tfoot><tr><td class="l" colspan="2">Total do pedido</td><td>${totalPecas}</td><td></td><td>${brl(somaTec+somaAv)}</td></tr></tfoot>
 </table>
 
-<h2>Tecidos por cor</h2>
+<h2>2. Composição de cada peça <small>o que vai em uma peça de cada modelo</small></h2>
+${fichas}
+
+<h2>3. Materiais para o pedido <small>quantidade total para produzir ${totalPecas} peças</small></h2>
 <table>
-  <thead><tr><th class="l">Tecido</th><th class="l">Cor</th><th>Peças</th><th>Quantidade</th><th>Preço unit.</th><th>Valor</th></tr></thead>
-  <tbody>${linhasTec}</tbody>
-  <tfoot><tr><td class="l" colspan="5">Subtotal tecidos</td><td>${brl(somaTec)}</td></tr></tfoot>
+  <thead><tr><th class="l">Material</th><th class="l">Cor</th><th>Quantidade</th><th>Preço unit.</th><th>Valor</th></tr></thead>
+  <tbody>
+    <tr class="grupo"><td class="l" colspan="5">Tecidos</td></tr>${linhasTecPedido}
+    <tr class="sub"><td class="l" colspan="4">Subtotal tecidos</td><td>${brl(somaTec)}</td></tr>
+    <tr class="grupo"><td class="l" colspan="5">Aviamentos</td></tr>${linhasAv}
+    <tr class="sub"><td class="l" colspan="4">Subtotal aviamentos</td><td>${brl(somaAv)}</td></tr>
+  </tbody>
 </table>
-
-<h2>Aviamentos <small>quantidade total do pedido</small></h2>
-<table>
-  <thead><tr><th class="l">Aviamento</th><th>Quantidade</th><th>Preço unit.</th><th>Valor</th></tr></thead>
-  <tbody>${avs.map(a=>`<tr><td class="l">${esc(a.nome)}</td><td>${qtd(a.qt)} ${a.un}</td><td>${brlUnit(a.preco)}/${a.un}</td><td class="b">${brl(a.valor)}</td></tr>`).join('')}</tbody>
-  <tfoot><tr><td class="l" colspan="3">Subtotal aviamentos</td><td>${brl(somaAv)}</td></tr></tfoot>
-</table>
-
 <div class="resumo">
   <div><span>Tecidos</span><b>${brl(somaTec)}</b></div>
   <div><span>Aviamentos</span><b>${brl(somaAv)}</b></div>
   <div class="total"><span>Total de matéria-prima</span><span>${brl(somaTec+somaAv)}</span></div>
 </div>
-<p class="nota">Valores referentes somente à matéria-prima (tecidos e aviamentos). Mão de obra cobrada à parte.</p>
-
-<h2>Detalhamento por modelo</h2>
-${fichas}`
+<p class="nota">Valores referentes somente à matéria-prima (tecidos e aviamentos). Mão de obra cobrada à parte.</p>`
 
     abrirDoc(docCliente({
       titulo:'Matéria-prima',subtitulo:'Consumo e custo de tecidos e aviamentos',
