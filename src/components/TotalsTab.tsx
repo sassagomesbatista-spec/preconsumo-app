@@ -25,7 +25,7 @@ interface FabricEntry {
   cores: string[]; colorBreakdown: ColorData[]
 }
 
-interface Props { rows: FabricRow[]; unidades?: Record<string, 'kg' | 'metro'>; clientName?: string; colecao?: string }
+interface Props { rows: FabricRow[]; unidades?: Record<string, 'kg' | 'metro'>; clientName?: string; colecao?: string; selecao?: { exclCod: string[]; exclVar: string[] } }
 
 // 'metro' -> 'm'; sem unidade cadastrada, assume kg (comportamento antigo)
 const un = (u?: 'kg' | 'metro') => (u === 'metro' ? 'm' : 'kg')
@@ -33,10 +33,10 @@ const un = (u?: 'kg' | 'metro') => (u === 'metro' ? 'm' : 'kg')
 const escHtml = (t: string) => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 const fmtQ = (n: number) => n.toLocaleString('pt-BR', { minimumFractionDigits: 3, maximumFractionDigits: 3 })
 
-export default function TotalsTab({ rows, unidades = {}, clientName = '', colecao = '' }: Props) {
+export default function TotalsTab({ rows, unidades = {}, clientName = '', colecao = '', selecao }: Props) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
 
-  const summary = useMemo<FabricEntry[]>(() => {
+  const resumir = (rows: FabricRow[]): FabricEntry[] => {
     const map = new Map<string, { consumo: number; codes: Set<string>; colorMap: Map<string, { consumo: number; codes: Set<string> }> }>()
     for (const row of rows) {
       if (!map.has(row.tecido))
@@ -65,17 +65,27 @@ export default function TotalsTab({ rows, unidades = {}, clientName = '', coleca
         }
       })
       .sort((a, b) => b.consumoTotal - a.consumoTotal)
-  }, [rows])
+  }
+  const summary = useMemo(() => resumir(rows), [rows])  // eslint-disable-line react-hooks/exhaustive-deps
+
+  // só os modelos/cores marcados em "Escolher modelos e cores" (Precificação)
+  const rowsSel = useMemo(() => {
+    const ec = new Set(selecao?.exclCod ?? []), ev = new Set(selecao?.exclVar ?? [])
+    return rows.filter(r => !ec.has(r.codigo) && !ev.has(`${r.codigo}::${r.variante || '(sem variante)'}`))
+  }, [rows, selecao])
+  const filtrado = rowsSel.length !== rows.length
+
 
   // kg e metro não podem ser somados: um total por unidade
-  const consumoGeral = useMemo(() => {
+  const totalPorUnidade = (summary: FabricEntry[]) => {
     let kg = 0, m = 0
     summary.forEach(r => { if (unidades[r.tecido] === 'metro') m += r.consumoTotal; else kg += r.consumoTotal })
     const partes: string[] = []
     if (kg > 0 || m === 0) partes.push(`${kg.toFixed(3)} kg`)
     if (m > 0) partes.push(`${m.toFixed(3)} m`)
     return partes.join(' + ')
-  }, [summary, unidades])
+  }
+  const consumoGeral = totalPorUnidade(summary)
 
   const totalPecas = useMemo(
     () => new Set(rows.map(r => r.codigo)).size,
@@ -84,8 +94,12 @@ export default function TotalsTab({ rows, unidades = {}, clientName = '', coleca
 
   // PDF para a cliente: só consumo de tecido (sem nenhum valor em R$)
   const imprimirConsumo = () => {
+    if (rowsSel.length === 0) { alert('Nenhum modelo/cor selecionado em "Escolher modelos e cores" (aba Precificação).'); return }
     const w = window.open('', '_blank', 'width=1000,height=900')
     if (!w) return
+    const rows = rowsSel
+    const summary = resumir(rows)
+    const consumoGeral = totalPorUnidade(summary)
     const col = colecao || rows[0]?.colecao || ''
     const hoje = new Date().toLocaleDateString('pt-BR')
 
@@ -172,6 +186,11 @@ ${modelos}
           <Printer size={13} /> PDF de consumo de tecido
         </button>
       </div>
+      {filtrado && (
+        <p className="text-xs text-right -mt-3" style={{ color: C.muted }}>
+          O PDF sai só com os modelos/cores marcados em "Escolher modelos e cores" (aba Precificação).
+        </p>
+      )}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <StatCard label="Consumo Total Geral" value={consumoGeral}
           bg={C.tealBg} border={C.teal} text={C.teal} />

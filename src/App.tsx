@@ -5,6 +5,7 @@ import DataTable from './components/DataTable'
 import AnalysisTab from './components/AnalysisTab'
 import TotalsTab from './components/TotalsTab'
 import PricingTab from './components/PricingTab'
+import type { Selecao } from './components/PricingTab'
 import type { AtacadoPreco } from './components/PricingTab'
 import ResaleTab from './components/ResaleTab'
 import HistoryTab from './components/HistoryTab'
@@ -87,6 +88,8 @@ export default function App() {
   const [revendaConfig, setRevendaConfig] = useState<unknown>(persisted?.revendaConfig ?? null)
   const [atacadoPrecos, setAtacadoPrecos] = useState<AtacadoPreco[]>(persisted?.atacadoPrecos ?? [])
   const [pricingKey, setPricingKey] = useState(0)
+  // modelos/cores escolhidos em "Escolher modelos e cores" (vale pra Precificação e Totalizações)
+  const [selecao, setSelecao] = useState<Selecao>({ exclCod: [], exclVar: [] })
 
   const me = trpc.auth.me.useQuery()
   const isAdmin = me.data?.role === 'admin'
@@ -110,7 +113,7 @@ export default function App() {
       setPricingConfig(pricing)
       setRevendaConfig(revenda)
       setAtacadoPrecos(precos)
-      setPricingKey(k => k + 1)
+      setPricingKey(k => k + 1); setSelecao({ exclCod: [], exclVar: [] })
       setTab('dados')
     } catch {
       setError('Não foi possível carregar este projeto.')
@@ -172,7 +175,7 @@ useEffect(() => {
       const imported = await importExcel(file)
       setResult(imported); setRows(imported.rows)
       setClientName(imported.clientName); setColecao(imported.colecao)
-      setCurrentProjectId(null); setPricingConfig(null); setRevendaConfig(null); setAtacadoPrecos([]); setPricingKey(k => k + 1)
+      setCurrentProjectId(null); setPricingConfig(null); setRevendaConfig(null); setAtacadoPrecos([]); setPricingKey(k => k + 1); setSelecao({ exclCod: [], exclVar: [] })
       setTab('dados')
     } catch (e) { setError((e as Error).message) }
     finally { setLoading(false) }
@@ -276,7 +279,7 @@ useEffect(() => {
 
   const handleReset = () => {
     setResult(null); setRows([]); setError(null); setClientName(''); setColecao('')
-    setCurrentProjectId(null); setPricingConfig(null); setRevendaConfig(null); setAtacadoPrecos([]); setPricingKey(k => k + 1)
+    setCurrentProjectId(null); setPricingConfig(null); setRevendaConfig(null); setAtacadoPrecos([]); setPricingKey(k => k + 1); setSelecao({ exclCod: [], exclVar: [] })
     localStorage.removeItem(STORAGE_KEY)
   }
 
@@ -450,8 +453,8 @@ useEffect(() => {
             <div className="flex-1">
               {tab === 'dados'         && <DataTable rows={rows} onUpdate={handleUpdateQtade} onBulkUpdate={handleBulkUpdateQtade} />}
               {tab === 'analise'      && <AnalysisTab rows={rows} unidades={unidadesTecido} />}
-              {tab === 'totais'       && <TotalsTab rows={rows} unidades={unidadesTecido} clientName={clientName} colecao={colecao} />}
-              {tab === 'precificacao' && <PricingTab key={pricingKey} rows={rows} plmData={result?.plmData} importId={result?.importId} initialConfig={pricingConfig as Parameters<typeof PricingTab>[0]['initialConfig']} onConfigChange={setPricingConfig} onResultsChange={setAtacadoPrecos} onAddModels={addModelsFromFile} clientName={clientName} />}
+              {tab === 'totais'       && <TotalsTab rows={rows} unidades={unidadesTecido} clientName={clientName} colecao={colecao} selecao={selecao} />}
+              {tab === 'precificacao' && <PricingTab key={pricingKey} rows={rows} plmData={result?.plmData} importId={result?.importId} initialConfig={pricingConfig as Parameters<typeof PricingTab>[0]['initialConfig']} onConfigChange={setPricingConfig} onResultsChange={setAtacadoPrecos} onAddModels={addModelsFromFile} clientName={clientName} selecao={selecao} onSelecaoChange={setSelecao} />}
               {tab === 'revenda'      && <ResaleTab key={pricingKey} precos={atacadoPrecos} initialConfig={revendaConfig as Parameters<typeof ResaleTab>[0]['initialConfig']} onConfigChange={setRevendaConfig} />}
               {tab === 'historico'    && <HistoryTab currentProjectId={currentProjectId} onOpen={handleOpenHistoryProject} canDelete={isAdmin} />}
             </div>

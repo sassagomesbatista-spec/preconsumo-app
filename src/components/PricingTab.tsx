@@ -175,9 +175,12 @@ interface Props {
   onResultsChange?:(precos:AtacadoPreco[])=>void
   onAddModels?:(file:File)=>Promise<string[]>
   clientName?:string
+  // seleção de modelos/cores guardada fora da aba (usada também nas Totalizações)
+  selecao?:Selecao; onSelecaoChange?:(s:Selecao)=>void
 }
+export interface Selecao { exclCod:string[]; exclVar:string[] }
 
-export default function PricingTab({rows,plmData,importId,initialConfig,onConfigChange,onResultsChange,onAddModels,clientName}:Props){
+export default function PricingTab({rows,plmData,importId,initialConfig,onConfigChange,onResultsChange,onAddModels,clientName,selecao,onSelecaoChange}:Props){
   const plmRef  = useRef<HTMLInputElement>(null)
   const pdfRef  = useRef<HTMLInputElement>(null)
   const [cfg,setCfg] = useState<Config>(()=>{
@@ -231,8 +234,11 @@ export default function PricingTab({rows,plmData,importId,initialConfig,onConfig
   const [selectedCod,setSelectedCod] = useState<string|null>(null)
   // Seleção do que entra nos relatórios: modelos desmarcados e cores
   // (variantes) desmarcadas, chave "cod::variante". Vazio = tudo entra.
-  const [exclCod,setExclCod] = useState<Set<string>>(()=>new Set())
-  const [exclVar,setExclVar] = useState<Set<string>>(()=>new Set())
+  const [exclCod,setExclCod] = useState<Set<string>>(()=>new Set(selecao?.exclCod??[]))
+  const [exclVar,setExclVar] = useState<Set<string>>(()=>new Set(selecao?.exclVar??[]))
+  useEffect(()=>{onSelecaoChange?.({exclCod:[...exclCod],exclVar:[...exclVar]})
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[exclCod,exclVar])
   const [openMontar,setOpenMontar] = useState(false)
   const [openProposta,setOpenProposta] = useState(false)
   const [openSalvas,setOpenSalvas] = useState(false)
@@ -749,17 +755,27 @@ ${m.ocItens.length>0?`<div class="section">
     const hoje=new Date().toLocaleDateString('pt-BR')
     const q=(n:number)=>n.toLocaleString('pt-BR',{minimumFractionDigits:0,maximumFractionDigits:3})
     const unTec=(u:string)=>u==='metro'?'m':'kg'
-    const unAv=(u?:string)=>{const x=(u??'').trim().toLowerCase();return !x?'un':x.startsWith('metro')?'m':x}
+    const unAv=(u?:string)=>{const x=(u??'').trim().toLowerCase();return !x||x.startsWith('quant')||x.startsWith('unid')||x==='un'||x.startsWith('pe')?'un':x.startsWith('metro')?'m':x}
     type Linha={tipo:'Tecido'|'Aviamento';nome:string;un:string;porPeca:number;total:number;preco:number;valor:number}
     // mesma matéria-prima com preço diferente entre modelos fica em linhas separadas
     const geral=new Map<string,Linha>()
     const add=(l:Linha)=>{const k=`${l.tipo}|${l.nome}|${l.un}|${l.preco}`;const g=geral.get(k);if(g){g.total+=l.total;g.valor+=l.valor}else geral.set(k,{...l})}
+    // cor do tecido usada em cada cor (variante) do modelo
+    const corTecido=(cod:string,variante:string,tecido:string)=>
+      rows.find(r=>r.codigo===cod&&(r.variante||'(sem variante)')===variante&&r.tecido===tecido)?.cor||variante
     const blocos=reportResults.map(m=>{
       const linhas:Linha[]=[
         ...m.tecidoItens.map(t=>({tipo:'Tecido' as const,nome:t.tecido,un:unTec(t.unidade),porPeca:t.consumo,total:t.consumo*m.totalPecas,preco:t.preco,valor:t.consumo*t.preco*m.totalPecas})),
         ...m.ocItens.map(i=>({tipo:'Aviamento' as const,nome:i.nome,un:unAv(i.unidade),porPeca:i.qtd,total:i.qtd*m.totalPecas,preco:i.preco,valor:i.qtd*i.preco*m.totalPecas})),
       ]
-      linhas.forEach(add)
+      // total geral: tecido separado por cor; aviamentos somados
+      m.variantesSel.forEach(v=>m.tecidoItens.forEach(t=>add({tipo:'Tecido',nome:`${t.tecido} — ${corTecido(m.cod,v.nome,t.tecido)}`,un:unTec(t.unidade),porPeca:t.consumo,total:t.consumo*v.qtd,preco:t.preco,valor:t.consumo*t.preco*v.qtd})))
+      linhas.filter(l=>l.tipo==='Aviamento').forEach(add)
+      const porCor=m.variantesSel.map(v=>{
+        const tecs=m.tecidoItens.map(t=>`<tr><td class="left">${esc(v.nome)}</td><td>${v.qtd}</td><td class="left">${esc(t.tecido)} — ${esc(corTecido(m.cod,v.nome,t.tecido))}</td><td>${q(t.consumo*v.qtd)} ${unTec(t.unidade)}</td><td>${R$(t.consumo*t.preco*v.qtd)}</td></tr>`).join('')
+        const av=`<tr><td class="left">${esc(v.nome)}</td><td>${v.qtd}</td><td class="left">Aviamentos (todos acima)</td><td>—</td><td>${R$(m.custoOC*v.qtd)}</td></tr>`
+        return tecs+av+`<tr class="tot"><td class="left" colspan="4">Total de material — ${esc(v.nome)} (${v.qtd} pç)</td><td>${R$(m.custoMP*v.qtd)}</td></tr>`
+      }).join('')
       return `
       <div class="modelo">
         <h3>REF ${esc(m.cod)} <span>${esc(m.tipo)} · ${m.totalPecas} peça(s)${m.variantesSel.length?` — ${m.variantesSel.map(v=>`${esc(v.nome)}: ${v.qtd}`).join(' · ')}`:''}</span></h3>
@@ -767,6 +783,11 @@ ${m.ocItens.length>0?`<div class="section">
           <thead><tr><th class="left">Tipo</th><th class="left">Material</th><th>Consumo/peça</th><th>Preço unit.</th><th>Valor/peça</th><th>Total (${m.totalPecas} pç)</th><th>Valor total</th></tr></thead>
           <tbody>${linhas.map(l=>`<tr><td class="left">${l.tipo}</td><td class="left">${esc(l.nome)}</td><td>${q(l.porPeca)} ${l.un}</td><td>${R$(l.preco)}/${l.un}</td><td>${R$(l.porPeca*l.preco)}</td><td>${q(l.total)} ${l.un}</td><td><b>${R$(l.valor)}</b></td></tr>`).join('')}</tbody>
           <tfoot><tr class="tot"><td class="left" colspan="4">Material por peça / total do modelo</td><td>${R$(m.custoMP)}</td><td></td><td>${R$(m.custoMP*m.totalPecas)}</td></tr></tfoot>
+        </table>
+        <p class="mini">Por cor</p>
+        <table>
+          <thead><tr><th class="left">Cor</th><th>Peças</th><th class="left">Material</th><th>Quantidade</th><th>Valor</th></tr></thead>
+          <tbody>${porCor}</tbody>
         </table>
       </div>`
     }).join('')
@@ -793,6 +814,7 @@ ${m.ocItens.length>0?`<div class="section">
   tr.tot td{background:#eee;font-weight:700}
   tr.grand td{background:#1a1a1a;color:#fff;font-size:12px}
   p.nota{margin-top:8px;color:#666;font-style:italic}
+  p.mini{margin:8px 0 4px;font-weight:700;font-size:10px;text-transform:uppercase;letter-spacing:.5px;color:#444}
   .footer{margin-top:24px;font-size:10px;color:#999;text-align:center}
   @media print{body{padding:16px}}
 </style></head><body>
