@@ -1,6 +1,6 @@
 import { useMemo, useState, useEffect, useRef } from 'react'
 import { Upload, FileText, Printer, FileSpreadsheet, ChevronDown, ChevronUp } from 'lucide-react'
-import { docCliente, abrirDoc, brl, qtd } from '../utils/pdfCliente'
+import { docCliente, abrirDoc, brl, brlUnit, qtd } from '../utils/pdfCliente'
 import type { FabricRow, PlmData } from '../types'
 import { countOperationsByCode } from '../utils/pdfOperations'
 import { extractPlmData } from '../utils/excelImport'
@@ -785,8 +785,9 @@ ${m.ocItens.length>0?`<div class="section">
     // tecidos agrupados por tecido, com subtotal quando tem mais de uma cor
     const linhasTec=[...new Set(tecs.map(t=>t.tecido))].map(nome=>{
       const ls=tecs.filter(t=>t.tecido===nome)
-      const rowsHtml=ls.map(t=>`<tr><td class="l">${esc(t.tecido)}</td><td class="l">${esc(t.cor)}</td><td>${t.pecas}</td><td>${qtd(t.qt)} ${t.un}</td><td>${brl(t.preco)}/${t.un}</td><td class="b">${brl(t.valor)}</td></tr>`).join('')
-      if(ls.length<2) return rowsHtml
+      const rowsHtml=ls.map(t=>`<tr><td class="l">${esc(t.tecido)}</td><td class="l">${esc(t.cor)}</td><td>${t.pecas}</td><td>${qtd(t.qt)} ${t.un}</td><td>${brlUnit(t.preco)}/${t.un}</td><td class="b">${brl(t.valor)}</td></tr>`).join('')
+      // subtotal por tecido só quando há mais de um tecido (senão repete o subtotal geral)
+      if(ls.length<2||tecs.every(t=>t.tecido===nome)) return rowsHtml
       const un=ls[0].un,mesmaUn=ls.every(t=>t.un===un)
       return rowsHtml+`<tr class="sub"><td class="l" colspan="3">Total ${esc(nome)}</td><td>${mesmaUn?`${qtd(ls.reduce((s,t)=>s+t.qt,0))} ${un}`:''}</td><td></td><td>${brl(ls.reduce((s,t)=>s+t.valor,0))}</td></tr>`
     }).join('')
@@ -797,8 +798,8 @@ ${m.ocItens.length>0?`<div class="section">
       <td>${m.totalPecas}</td><td>${brl(m.custoMP)}</td><td class="b">${brl(m.custoMP*m.totalPecas)}</td></tr>`).join('')
 
     const fichas=reportResults.map(m=>{
-      const linhaTec=m.tecidoItens.map(t=>{const un=unTec(t.unidade);return `<tr><td class="l">${esc(t.tecido)}</td><td>${qtd(t.consumo)} ${un}</td><td>${brl(t.preco)}/${un}</td><td>${brl(t.consumo*t.preco)}</td><td>${qtd(t.consumo*m.totalPecas)} ${un}</td><td class="b">${brl(t.consumo*t.preco*m.totalPecas)}</td></tr>`}).join('')
-      const linhaAv=m.ocItens.map(i=>{const un=unAv(i.unidade);return `<tr><td class="l">${esc(i.nome)}</td><td>${qtd(i.qtd)} ${un}</td><td>${brl(i.preco)}/${un}</td><td>${brl(i.qtd*i.preco)}</td><td>${qtd(i.qtd*m.totalPecas)} ${un}</td><td class="b">${brl(i.qtd*i.preco*m.totalPecas)}</td></tr>`}).join('')
+      const linhaTec=m.tecidoItens.map(t=>{const un=unTec(t.unidade);return `<tr><td class="l">${esc(t.tecido)}</td><td>${qtd(t.consumo)} ${un}</td><td>${brlUnit(t.preco)}/${un}</td><td>${brl(t.consumo*t.preco)}</td><td>${qtd(t.consumo*m.totalPecas)} ${un}</td><td class="b">${brl(t.consumo*t.preco*m.totalPecas)}</td></tr>`}).join('')
+      const linhaAv=m.ocItens.map(i=>{const un=unAv(i.unidade);return `<tr><td class="l">${esc(i.nome)}</td><td>${qtd(i.qtd)} ${un}</td><td>${brlUnit(i.preco)}/${un}</td><td>${brl(i.qtd*i.preco)}</td><td>${qtd(i.qtd*m.totalPecas)} ${un}</td><td class="b">${brl(i.qtd*i.preco*m.totalPecas)}</td></tr>`}).join('')
       const porCor=m.variantesSel.map(v=>`<tr>
         <td class="l b">${esc(v.nome)}</td><td>${v.qtd}</td>
         <td class="l">${m.tecidoItens.map(t=>`${esc(t.tecido)} ${esc(corTecido(m.cod,v.nome,t.tecido))}: <b>${qtd(t.consumo*v.qtd)} ${unTec(t.unidade)}</b>`).join('<br>')}</td>
@@ -839,7 +840,7 @@ ${m.ocItens.length>0?`<div class="section">
 <h2>Aviamentos <small>quantidade total do pedido</small></h2>
 <table>
   <thead><tr><th class="l">Aviamento</th><th>Quantidade</th><th>Preço unit.</th><th>Valor</th></tr></thead>
-  <tbody>${avs.map(a=>`<tr><td class="l">${esc(a.nome)}</td><td>${qtd(a.qt)} ${a.un}</td><td>${brl(a.preco)}/${a.un}</td><td class="b">${brl(a.valor)}</td></tr>`).join('')}</tbody>
+  <tbody>${avs.map(a=>`<tr><td class="l">${esc(a.nome)}</td><td>${qtd(a.qt)} ${a.un}</td><td>${brlUnit(a.preco)}/${a.un}</td><td class="b">${brl(a.valor)}</td></tr>`).join('')}</tbody>
   <tfoot><tr><td class="l" colspan="3">Subtotal aviamentos</td><td>${brl(somaAv)}</td></tr></tfoot>
 </table>
 

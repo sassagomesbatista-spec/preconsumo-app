@@ -6,6 +6,9 @@ export const esc = (t: unknown) =>
   String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
 export const brl = (n: number) => n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
+// preço unitário: mostra até 4 casas quando o preço tem centavos quebrados
+// (ex. R$ 0,1218), senão 60 × "R$ 0,12" não fecha com o total
+export const brlUnit = (n: number) => n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: 2, maximumFractionDigits: 4 })
 
 // quantidade: até 3 casas, sem zeros sobrando (29,7 m · 120 un · 0,087 kg)
 export const qtd = (n: number) => n.toLocaleString('pt-BR', { minimumFractionDigits: 0, maximumFractionDigits: 3 })
@@ -39,7 +42,7 @@ const CSS = `
   .card{flex:1;border:1px solid #e2ded8;border-radius:4px;padding:9px 12px}
   .card span{display:block;font-size:8.5px;color:#888;text-transform:uppercase;letter-spacing:.6px;margin-bottom:3px}
   .card b{font-size:15px}
-  .card.destaque{background:#1f1f1f;border-color:#1f1f1f;color:#fff}
+  .card.destaque{flex:1.5;background:#1f1f1f;border-color:#1f1f1f;color:#fff}
   .card.destaque span{color:#bbb}
   h2{font-size:11px;text-transform:uppercase;letter-spacing:1.2px;margin:22px 0 8px;padding-bottom:5px;border-bottom:1px solid #1f1f1f;display:flex;justify-content:space-between;align-items:baseline}
   h2 small{font-size:9px;color:#888;letter-spacing:.3px;text-transform:none;font-weight:400}
@@ -50,6 +53,7 @@ const CSS = `
   tbody tr:nth-child(even) td{background:#faf9f7}
   tr.grupo td{background:#f5f3f0!important;font-weight:700;font-size:9px;text-transform:uppercase;letter-spacing:.6px;color:#555;padding:5px 8px}
   tr.sub td{font-weight:700;background:#fff!important;border-bottom:1px solid #cfcac3}
+  tfoot{display:table-row-group}
   tfoot td{font-weight:700;font-size:11.5px;border-top:2px solid #1f1f1f;border-bottom:none;background:#fff}
   .b{font-weight:700}
   .muted{color:#888}
