@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Printer } from 'lucide-react'
+import { docCliente, abrirDoc, esc, qtd } from '../utils/pdfCliente'
 import type { FabricRow } from '../types'
 
 const C = {
@@ -30,8 +31,6 @@ interface Props { rows: FabricRow[]; unidades?: Record<string, 'kg' | 'metro'>; 
 // 'metro' -> 'm'; sem unidade cadastrada, assume kg (comportamento antigo)
 const un = (u?: 'kg' | 'metro') => (u === 'metro' ? 'm' : 'kg')
 
-const escHtml = (t: string) => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-const fmtQ = (n: number) => n.toLocaleString('pt-BR', { minimumFractionDigits: 3, maximumFractionDigits: 3 })
 
 export default function TotalsTab({ rows, unidades = {}, clientName = '', colecao = '', selecao }: Props) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
@@ -95,79 +94,88 @@ export default function TotalsTab({ rows, unidades = {}, clientName = '', coleca
   // PDF para a cliente: só consumo de tecido (sem nenhum valor em R$)
   const imprimirConsumo = () => {
     if (rowsSel.length === 0) { alert('Nenhum modelo/cor selecionado em "Escolher modelos e cores" (aba Precificação).'); return }
-    const w = window.open('', '_blank', 'width=1000,height=900')
-    if (!w) return
     const rows = rowsSel
-    const summary = resumir(rows)
-    const consumoGeral = totalPorUnidade(summary)
     const col = colecao || rows[0]?.colecao || ''
-    const hoje = new Date().toLocaleDateString('pt-BR')
+    const u = (t: string) => un(unidades[t])
+    const chaveVar = (r: FabricRow) => r.variante || '(sem variante)'
 
-    const geral = summary.map(s => {
-      const u = un(unidades[s.tecido])
-      return `
-      <tr class="grp"><td colspan="2">${escHtml(s.tecido)}</td><td>${fmtQ(s.consumoTotal)} ${u}</td></tr>
-      ${s.colorBreakdown.map(cb => `<tr><td></td><td class="left">${escHtml(cb.cor)}</td><td>${fmtQ(cb.consumo)} ${u}</td></tr>`).join('')}`
-    }).join('')
-
+    // modelos → variantes (cor da peça) → linhas de tecido
     const porModelo = new Map<string, FabricRow[]>()
     rows.forEach(r => { const l = porModelo.get(r.codigo) ?? []; l.push(r); porModelo.set(r.codigo, l) })
-    const modelos = [...porModelo.entries()].map(([cod, rs]) => {
-      // peças do modelo: maior QTADE de cada variante (cada tecido repete a variante)
+    const pecasModelo = (rs: FabricRow[]) => {
       const vm = new Map<string, number>()
-      rs.forEach(r => vm.set(r.variante || '-', Math.max(vm.get(r.variante || '-') ?? 0, r.qtadeACortar || 0)))
-      const pecas = [...vm.values()].reduce((a, b) => a + b, 0)
-      return `
-      <div class="modelo">
-        <h3>REF ${escHtml(cod)} <span>${escHtml(rs[0].tipoPeca || '')} · ${pecas} peça(s)</span></h3>
-        <table>
-          <thead><tr><th class="left">Variante</th><th class="left">Tecido</th><th class="left">Cor do tecido</th><th>Peças</th><th>Consumo/peça</th><th>Consumo total</th></tr></thead>
-          <tbody>${rs.map(r => {
-            const u = un(unidades[r.tecido])
-            return `<tr><td class="left">${escHtml(r.variante)}</td><td class="left">${escHtml(r.tecido)}</td><td class="left">${escHtml(r.cor || '-')}</td><td>${r.qtadeACortar || 0}</td><td>${fmtQ(r.consumo || 0)} ${u}</td><td><b>${fmtQ(r.consumoTotal || 0)} ${u}</b></td></tr>`
-          }).join('')}</tbody>
-        </table>
-      </div>`
+      rs.forEach(r => vm.set(chaveVar(r), Math.max(vm.get(chaveVar(r)) ?? 0, r.qtadeACortar || 0)))
+      return vm
+    }
+    let totalPecas = 0
+    const coresPeca = new Set<string>()
+    porModelo.forEach(rs => pecasModelo(rs).forEach((q, v) => { totalPecas += q; coresPeca.add(v.trim().toLowerCase()) }))
+
+    // tecido + cor do tecido: peças e consumo
+    type Tc = { tecido: string; cor: string; pecas: number; qt: number }
+    const tcMap = new Map<string, Tc>()
+    rows.forEach(r => {
+      const cor = r.cor || '(sem cor)', k = `${r.tecido}|${cor}`
+      const e = tcMap.get(k) ?? { tecido: r.tecido, cor, pecas: 0, qt: 0 }
+      e.pecas += r.qtadeACortar || 0; e.qt += r.consumoTotal || 0; tcMap.set(k, e)
+    })
+    const tcs = [...tcMap.values()].sort((a, b) => a.tecido.localeCompare(b.tecido) || a.cor.localeCompare(b.cor))
+    const linhasTec = [...new Set(tcs.map(t => t.tecido))].map(nome => {
+      const ls = tcs.filter(t => t.tecido === nome)
+      const html = ls.map(t => `<tr><td class="l">${esc(t.tecido)}</td><td class="l">${esc(t.cor)}</td><td>${t.pecas}</td><td class="b">${qtd(t.qt)} ${u(t.tecido)}</td></tr>`).join('')
+      return ls.length < 2 ? html
+        : html + `<tr class="sub"><td class="l" colspan="2">Total ${esc(nome)}</td><td></td><td>${qtd(ls.reduce((s, t) => s + t.qt, 0))} ${u(nome)}</td></tr>`
     }).join('')
 
-    w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8">
-<title>Consumo de Tecido — ${escHtml(clientName)} ${escHtml(col)}</title>
-<style>
-  *{margin:0;padding:0;box-sizing:border-box}
-  body{font-family:Arial,sans-serif;color:#1a1a1a;padding:32px;font-size:11px}
-  h1{font-size:18px;margin-bottom:4px}
-  h2{font-size:13px;margin:22px 0 8px;text-transform:uppercase;letter-spacing:.5px}
-  h3{font-size:12px;margin:16px 0 6px}
-  h3 span{font-weight:400;color:#666}
-  p.sub{color:#666;font-size:11px;margin-bottom:8px}
-  table{width:100%;border-collapse:collapse}
-  th,td{border:1px solid #ddd;padding:5px 8px;text-align:right}
-  th{background:#1a1a1a;color:#fff;font-size:10px;text-transform:uppercase;letter-spacing:.5px}
-  .left{text-align:left}
-  tr.grp td{background:#eee;font-weight:700;text-align:left}
-  tr.grp td:last-child{text-align:right}
-  .modelo{page-break-inside:avoid}
-  .total{margin-top:8px;font-weight:700}
-  .footer{margin-top:24px;font-size:10px;color:#999;text-align:center}
-  @media print{body{padding:16px}}
-</style></head><body>
-<h1>Consumo de Tecido</h1>
-<p class="sub">${clientName ? `Cliente: <b>${escHtml(clientName)}</b> &nbsp;·&nbsp; ` : ''}${col ? `Coleção: <b>${escHtml(col)}</b> &nbsp;·&nbsp; ` : ''}${porModelo.size} modelo(s) &nbsp;·&nbsp; ${hoje}</p>
-<p class="total">Consumo total: ${escHtml(consumoGeral)}</p>
+    const fichas = [...porModelo.entries()].map(([cod, rs]) => {
+      const vm = pecasModelo(rs)
+      const pecas = [...vm.values()].reduce((a, b) => a + b, 0)
+      const tecidos = [...new Set(rs.map(r => r.tecido))]
+      const linhas = [...vm.keys()].map(v => {
+        const rv = rs.filter(r => chaveVar(r) === v)
+        return rv.map((r, i) => `<tr>
+          ${i === 0 ? `<td class="l b" rowspan="${rv.length}">${esc(v)}</td><td rowspan="${rv.length}">${vm.get(v)}</td>` : ''}
+          <td class="l">${esc(r.tecido)}</td><td class="l">${esc(r.cor || '-')}</td>
+          <td>${qtd(r.consumo || 0)} ${u(r.tecido)}</td><td class="b">${qtd(r.consumoTotal || 0)} ${u(r.tecido)}</td></tr>`).join('')
+      }).join('')
+      const totTec = tecidos.map(t => `${esc(t)}: ${qtd(rs.filter(r => r.tecido === t).reduce((s, r) => s + (r.consumoTotal || 0), 0))} ${u(t)}`).join(' &nbsp;·&nbsp; ')
+      return `<div class="modelo">
+        <div class="cab"><div><div class="ref">Ref. ${esc(cod)}</div><b>${esc(rs[0].tipoPeca || '')}</b></div>
+          <div class="pecas"><b>${pecas}</b> peças<br>${[...vm.entries()].map(([v, q]) => `<span class="cor">${esc(v)} · ${q}</span>`).join('')}</div></div>
+        <div class="corpo">
+          <table>
+            <thead><tr><th class="l">Cor da peça</th><th>Peças</th><th class="l">Tecido</th><th class="l">Cor do tecido</th><th>Consumo/peça</th><th>Consumo total</th></tr></thead>
+            <tbody>${linhas}</tbody>
+            <tfoot><tr><td class="l" colspan="6" style="text-align:left">Total do modelo — ${totTec}</td></tr></tfoot>
+          </table>
+        </div></div>`
+    }).join('')
 
-<h2>Total por tecido e cor</h2>
+    const corpo = `
+<h2>Consumo por tecido e cor <small>quantidade total para o pedido</small></h2>
 <table>
-  <thead><tr><th class="left">Tecido</th><th class="left">Cor</th><th>Consumo total</th></tr></thead>
-  <tbody>${geral}</tbody>
+  <thead><tr><th class="l">Tecido</th><th class="l">Cor do tecido</th><th>Peças</th><th>Consumo total</th></tr></thead>
+  <tbody>${linhasTec}</tbody>
 </table>
 
-<h2>Por modelo</h2>
-${modelos}
+<h2>Detalhamento por modelo</h2>
+${fichas}`
 
-<div class="footer">Samanta Gomes Fashion Office &nbsp;·&nbsp; Gerado em ${hoje}</div>
-<script>setTimeout(()=>window.print(),300)</script>
-</body></html>`)
-    w.document.close()
+    abrirDoc(docCliente({
+      titulo: 'Consumo de Tecido', subtitulo: 'Quantidade de tecido por modelo e cor',
+      cliente: clientName, colecao: col,
+      cards: [
+        { label: 'Modelos', valor: String(porModelo.size) },
+        { label: 'Cores', valor: String(coresPeca.size) },
+        { label: 'Peças', valor: String(totalPecas) },
+        { label: 'Consumo total', valor: (() => {
+          let kg = 0, m = 0
+          rows.forEach(r => { if (unidades[r.tecido] === 'metro') m += r.consumoTotal || 0; else kg += r.consumoTotal || 0 })
+          return [kg > 0 || m === 0 ? `${qtd(kg)} kg` : '', m > 0 ? `${qtd(m)} m` : ''].filter(Boolean).join(' + ')
+        })(), destaque: true },
+      ],
+      corpo,
+    }))
   }
 
   const toggle = (tecido: string) =>

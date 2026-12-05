@@ -42,6 +42,7 @@ interface PersistedState {
   pricingConfig?: unknown
   revendaConfig?: unknown
   atacadoPrecos?: AtacadoPreco[]
+  selecao?: Selecao
 }
 
 function loadPersisted(): PersistedState | null {
@@ -89,7 +90,7 @@ export default function App() {
   const [atacadoPrecos, setAtacadoPrecos] = useState<AtacadoPreco[]>(persisted?.atacadoPrecos ?? [])
   const [pricingKey, setPricingKey] = useState(0)
   // modelos/cores escolhidos em "Escolher modelos e cores" (vale pra Precificação e Totalizações)
-  const [selecao, setSelecao] = useState<Selecao>({ exclCod: [], exclVar: [] })
+  const [selecao, setSelecao] = useState<Selecao>(persisted?.selecao ?? { exclCod: [], exclVar: [] })
 
   const me = trpc.auth.me.useQuery()
   const isAdmin = me.data?.role === 'admin'
@@ -135,10 +136,10 @@ useEffect(() => {
     if (!result) { localStorage.removeItem(STORAGE_KEY); return }
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
-        result: { ...result, rows }, clientName, colecao, tab, currentProjectId, erpQuoteNumber, pricingConfig, revendaConfig, atacadoPrecos,
+        result: { ...result, rows }, clientName, colecao, tab, currentProjectId, erpQuoteNumber, pricingConfig, revendaConfig, atacadoPrecos, selecao,
       }))
     } catch { /* quota excedida, ignora */ }
-  }, [result, rows, clientName, colecao, tab, currentProjectId, erpQuoteNumber, pricingConfig, revendaConfig, atacadoPrecos])
+  }, [result, rows, clientName, colecao, tab, currentProjectId, erpQuoteNumber, pricingConfig, revendaConfig, atacadoPrecos, selecao])
 
   // Autosave na nuvem (histórico compartilhado) — debounced
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
