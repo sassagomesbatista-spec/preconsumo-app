@@ -750,25 +750,29 @@ ${m.ocItens.length>0?`<div class="section">
     const q=(n:number)=>n.toLocaleString('pt-BR',{minimumFractionDigits:0,maximumFractionDigits:3})
     const unTec=(u:string)=>u==='metro'?'m':'kg'
     const unAv=(u?:string)=>{const x=(u??'').trim().toLowerCase();return !x?'un':x.startsWith('metro')?'m':x}
-    type Linha={tipo:'Tecido'|'Aviamento';nome:string;un:string;porPeca:number;total:number}
+    type Linha={tipo:'Tecido'|'Aviamento';nome:string;un:string;porPeca:number;total:number;preco:number;valor:number}
+    // mesma matéria-prima com preço diferente entre modelos fica em linhas separadas
     const geral=new Map<string,Linha>()
-    const add=(l:Linha)=>{const k=`${l.tipo}|${l.nome}|${l.un}`;const g=geral.get(k);if(g)g.total+=l.total;else geral.set(k,{...l})}
+    const add=(l:Linha)=>{const k=`${l.tipo}|${l.nome}|${l.un}|${l.preco}`;const g=geral.get(k);if(g){g.total+=l.total;g.valor+=l.valor}else geral.set(k,{...l})}
     const blocos=reportResults.map(m=>{
       const linhas:Linha[]=[
-        ...m.tecidoItens.map(t=>({tipo:'Tecido' as const,nome:t.tecido,un:unTec(t.unidade),porPeca:t.consumo,total:t.consumo*m.totalPecas})),
-        ...m.ocItens.map(i=>({tipo:'Aviamento' as const,nome:i.nome,un:unAv(i.unidade),porPeca:i.qtd,total:i.qtd*m.totalPecas})),
+        ...m.tecidoItens.map(t=>({tipo:'Tecido' as const,nome:t.tecido,un:unTec(t.unidade),porPeca:t.consumo,total:t.consumo*m.totalPecas,preco:t.preco,valor:t.consumo*t.preco*m.totalPecas})),
+        ...m.ocItens.map(i=>({tipo:'Aviamento' as const,nome:i.nome,un:unAv(i.unidade),porPeca:i.qtd,total:i.qtd*m.totalPecas,preco:i.preco,valor:i.qtd*i.preco*m.totalPecas})),
       ]
       linhas.forEach(add)
       return `
       <div class="modelo">
         <h3>REF ${esc(m.cod)} <span>${esc(m.tipo)} · ${m.totalPecas} peça(s)${m.variantesSel.length?` — ${m.variantesSel.map(v=>`${esc(v.nome)}: ${v.qtd}`).join(' · ')}`:''}</span></h3>
         <table>
-          <thead><tr><th class="left">Tipo</th><th class="left">Material</th><th>Consumo por peça</th><th>Total (${m.totalPecas} pç)</th></tr></thead>
-          <tbody>${linhas.map(l=>`<tr><td class="left">${l.tipo}</td><td class="left">${esc(l.nome)}</td><td>${q(l.porPeca)} ${l.un}</td><td><b>${q(l.total)} ${l.un}</b></td></tr>`).join('')}</tbody>
+          <thead><tr><th class="left">Tipo</th><th class="left">Material</th><th>Consumo/peça</th><th>Preço unit.</th><th>Valor/peça</th><th>Total (${m.totalPecas} pç)</th><th>Valor total</th></tr></thead>
+          <tbody>${linhas.map(l=>`<tr><td class="left">${l.tipo}</td><td class="left">${esc(l.nome)}</td><td>${q(l.porPeca)} ${l.un}</td><td>${R$(l.preco)}/${l.un}</td><td>${R$(l.porPeca*l.preco)}</td><td>${q(l.total)} ${l.un}</td><td><b>${R$(l.valor)}</b></td></tr>`).join('')}</tbody>
+          <tfoot><tr class="tot"><td class="left" colspan="4">Material por peça / total do modelo</td><td>${R$(m.custoMP)}</td><td></td><td>${R$(m.custoMP*m.totalPecas)}</td></tr></tfoot>
         </table>
       </div>`
     }).join('')
     const ord=[...geral.values()].sort((a,b)=>a.tipo===b.tipo?a.nome.localeCompare(b.nome):a.tipo==='Tecido'?-1:1)
+    const somaTec=ord.filter(l=>l.tipo==='Tecido').reduce((s,l)=>s+l.valor,0)
+    const somaAv=ord.filter(l=>l.tipo==='Aviamento').reduce((s,l)=>s+l.valor,0)
     const totalPecas=reportResults.reduce((s,m)=>s+m.totalPecas,0)
     w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8">
 <title>Matéria-prima — ${esc(clientName??'')} ${esc(colecao)}</title>
@@ -786,6 +790,9 @@ ${m.ocItens.length>0?`<div class="section">
   .left{text-align:left}
   tr:nth-child(even) td{background:#f7f7f7}
   .modelo{page-break-inside:avoid}
+  tr.tot td{background:#eee;font-weight:700}
+  tr.grand td{background:#1a1a1a;color:#fff;font-size:12px}
+  p.nota{margin-top:8px;color:#666;font-style:italic}
   .footer{margin-top:24px;font-size:10px;color:#999;text-align:center}
   @media print{body{padding:16px}}
 </style></head><body>
@@ -794,9 +801,15 @@ ${m.ocItens.length>0?`<div class="section">
 
 <h2>Total geral da produção</h2>
 <table>
-  <thead><tr><th class="left">Tipo</th><th class="left">Material</th><th>Quantidade total</th></tr></thead>
-  <tbody>${ord.map(l=>`<tr><td class="left">${l.tipo}</td><td class="left">${esc(l.nome)}</td><td><b>${q(l.total)} ${l.un}</b></td></tr>`).join('')}</tbody>
+  <thead><tr><th class="left">Tipo</th><th class="left">Material</th><th>Quantidade total</th><th>Preço unit.</th><th>Valor total</th></tr></thead>
+  <tbody>${ord.map(l=>`<tr><td class="left">${l.tipo}</td><td class="left">${esc(l.nome)}</td><td>${q(l.total)} ${l.un}</td><td>${R$(l.preco)}/${l.un}</td><td><b>${R$(l.valor)}</b></td></tr>`).join('')}</tbody>
+  <tfoot>
+    <tr class="tot"><td class="left" colspan="4">Subtotal tecidos</td><td>${R$(somaTec)}</td></tr>
+    <tr class="tot"><td class="left" colspan="4">Subtotal aviamentos</td><td>${R$(somaAv)}</td></tr>
+    <tr class="tot grand"><td class="left" colspan="4">TOTAL DE MATÉRIA-PRIMA</td><td>${R$(somaTec+somaAv)}</td></tr>
+  </tfoot>
 </table>
+<p class="nota">Valores referentes somente à matéria-prima (tecidos e aviamentos). Mão de obra cobrada à parte.</p>
 
 <h2>Por modelo</h2>
 ${blocos}
