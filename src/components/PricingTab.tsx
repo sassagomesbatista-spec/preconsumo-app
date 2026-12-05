@@ -740,6 +740,73 @@ ${m.ocItens.length>0?`<div class="section">
     w.document.close()
   }
 
+  /* ── Matéria-prima para a cliente (só quantidades, nenhum valor) ── */
+  const printMateriaPrima=()=>{
+    if(reportResults.length===0){toast_('Nenhum modelo/cor selecionado para o relatório',false);return}
+    const w=window.open('','_blank','width=1000,height=900')
+    if(!w) return
+    const colecao=rows[0]?.colecao??''
+    const hoje=new Date().toLocaleDateString('pt-BR')
+    const q=(n:number)=>n.toLocaleString('pt-BR',{minimumFractionDigits:0,maximumFractionDigits:3})
+    const unTec=(u:string)=>u==='metro'?'m':'kg'
+    const unAv=(u?:string)=>{const x=(u??'').trim().toLowerCase();return !x?'un':x.startsWith('metro')?'m':x}
+    type Linha={tipo:'Tecido'|'Aviamento';nome:string;un:string;porPeca:number;total:number}
+    const geral=new Map<string,Linha>()
+    const add=(l:Linha)=>{const k=`${l.tipo}|${l.nome}|${l.un}`;const g=geral.get(k);if(g)g.total+=l.total;else geral.set(k,{...l})}
+    const blocos=reportResults.map(m=>{
+      const linhas:Linha[]=[
+        ...m.tecidoItens.map(t=>({tipo:'Tecido' as const,nome:t.tecido,un:unTec(t.unidade),porPeca:t.consumo,total:t.consumo*m.totalPecas})),
+        ...m.ocItens.map(i=>({tipo:'Aviamento' as const,nome:i.nome,un:unAv(i.unidade),porPeca:i.qtd,total:i.qtd*m.totalPecas})),
+      ]
+      linhas.forEach(add)
+      return `
+      <div class="modelo">
+        <h3>REF ${esc(m.cod)} <span>${esc(m.tipo)} · ${m.totalPecas} peça(s)${m.variantesSel.length?` — ${m.variantesSel.map(v=>`${esc(v.nome)}: ${v.qtd}`).join(' · ')}`:''}</span></h3>
+        <table>
+          <thead><tr><th class="left">Tipo</th><th class="left">Material</th><th>Consumo por peça</th><th>Total (${m.totalPecas} pç)</th></tr></thead>
+          <tbody>${linhas.map(l=>`<tr><td class="left">${l.tipo}</td><td class="left">${esc(l.nome)}</td><td>${q(l.porPeca)} ${l.un}</td><td><b>${q(l.total)} ${l.un}</b></td></tr>`).join('')}</tbody>
+        </table>
+      </div>`
+    }).join('')
+    const ord=[...geral.values()].sort((a,b)=>a.tipo===b.tipo?a.nome.localeCompare(b.nome):a.tipo==='Tecido'?-1:1)
+    const totalPecas=reportResults.reduce((s,m)=>s+m.totalPecas,0)
+    w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8">
+<title>Matéria-prima — ${esc(clientName??'')} ${esc(colecao)}</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{font-family:Arial,sans-serif;color:#1a1a1a;padding:32px;font-size:11px}
+  h1{font-size:18px;margin-bottom:4px}
+  h2{font-size:13px;margin:22px 0 8px;text-transform:uppercase;letter-spacing:.5px}
+  h3{font-size:12px;margin:16px 0 6px}
+  h3 span{font-weight:400;color:#666}
+  p.sub{color:#666;font-size:11px;margin-bottom:8px}
+  table{width:100%;border-collapse:collapse}
+  th,td{border:1px solid #ddd;padding:5px 8px;text-align:right}
+  th{background:#1a1a1a;color:#fff;font-size:10px;text-transform:uppercase;letter-spacing:.5px}
+  .left{text-align:left}
+  tr:nth-child(even) td{background:#f7f7f7}
+  .modelo{page-break-inside:avoid}
+  .footer{margin-top:24px;font-size:10px;color:#999;text-align:center}
+  @media print{body{padding:16px}}
+</style></head><body>
+<h1>Matéria-prima — Consumo de Materiais</h1>
+<p class="sub">${clientName?`Cliente: <b>${esc(clientName)}</b> &nbsp;·&nbsp; `:''}${colecao?`Coleção: <b>${esc(colecao)}</b> &nbsp;·&nbsp; `:''}${reportResults.length} modelo(s) · ${totalPecas} peça(s) &nbsp;·&nbsp; ${hoje}</p>
+
+<h2>Total geral da produção</h2>
+<table>
+  <thead><tr><th class="left">Tipo</th><th class="left">Material</th><th>Quantidade total</th></tr></thead>
+  <tbody>${ord.map(l=>`<tr><td class="left">${l.tipo}</td><td class="left">${esc(l.nome)}</td><td><b>${q(l.total)} ${l.un}</b></td></tr>`).join('')}</tbody>
+</table>
+
+<h2>Por modelo</h2>
+${blocos}
+
+<div class="footer">Samanta Gomes Fashion Office &nbsp;·&nbsp; Gerado em ${hoje}</div>
+<script>setTimeout(()=>window.print(),300)</script>
+</body></html>`)
+    w.document.close()
+  }
+
   /* ── Relatório para o cliente (sem custos/dificuldade) ── */
   const propostaDefault=():PropostaInfo=>{
     const d=new Date(),pad=(n:number)=>String(n).padStart(2,'0')
@@ -1042,6 +1109,11 @@ ${info.observacoes.trim()?`<div class="box" style="grid-template-columns:1fr"><d
           className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium"
           style={{background:C.greenBg,border:`1px solid ${C.green}`,color:C.green}}>
           <FileSpreadsheet size={13}/> Relatório Geral (Excel)
+        </button>
+        <button onClick={printMateriaPrima}
+          className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium"
+          style={{background:C.tealBg,border:`1px solid ${C.teal}`,color:C.teal}}>
+          <Printer size={13}/> Matéria-prima (PDF)
         </button>
         <button onClick={()=>abrirProposta(false)}
           className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium"

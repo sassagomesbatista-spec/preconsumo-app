@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { Printer } from 'lucide-react'
 import type { FabricRow } from '../types'
 
 const C = {
@@ -24,12 +25,15 @@ interface FabricEntry {
   cores: string[]; colorBreakdown: ColorData[]
 }
 
-interface Props { rows: FabricRow[]; unidades?: Record<string, 'kg' | 'metro'> }
+interface Props { rows: FabricRow[]; unidades?: Record<string, 'kg' | 'metro'>; clientName?: string; colecao?: string }
 
 // 'metro' -> 'm'; sem unidade cadastrada, assume kg (comportamento antigo)
 const un = (u?: 'kg' | 'metro') => (u === 'metro' ? 'm' : 'kg')
 
-export default function TotalsTab({ rows, unidades = {} }: Props) {
+const escHtml = (t: string) => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+const fmtQ = (n: number) => n.toLocaleString('pt-BR', { minimumFractionDigits: 3, maximumFractionDigits: 3 })
+
+export default function TotalsTab({ rows, unidades = {}, clientName = '', colecao = '' }: Props) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
 
   const summary = useMemo<FabricEntry[]>(() => {
@@ -78,6 +82,80 @@ export default function TotalsTab({ rows, unidades = {} }: Props) {
     [rows]
   )
 
+  // PDF para a cliente: só consumo de tecido (sem nenhum valor em R$)
+  const imprimirConsumo = () => {
+    const w = window.open('', '_blank', 'width=1000,height=900')
+    if (!w) return
+    const col = colecao || rows[0]?.colecao || ''
+    const hoje = new Date().toLocaleDateString('pt-BR')
+
+    const geral = summary.map(s => {
+      const u = un(unidades[s.tecido])
+      return `
+      <tr class="grp"><td colspan="2">${escHtml(s.tecido)}</td><td>${fmtQ(s.consumoTotal)} ${u}</td></tr>
+      ${s.colorBreakdown.map(cb => `<tr><td></td><td class="left">${escHtml(cb.cor)}</td><td>${fmtQ(cb.consumo)} ${u}</td></tr>`).join('')}`
+    }).join('')
+
+    const porModelo = new Map<string, FabricRow[]>()
+    rows.forEach(r => { const l = porModelo.get(r.codigo) ?? []; l.push(r); porModelo.set(r.codigo, l) })
+    const modelos = [...porModelo.entries()].map(([cod, rs]) => {
+      // peças do modelo: maior QTADE de cada variante (cada tecido repete a variante)
+      const vm = new Map<string, number>()
+      rs.forEach(r => vm.set(r.variante || '-', Math.max(vm.get(r.variante || '-') ?? 0, r.qtadeACortar || 0)))
+      const pecas = [...vm.values()].reduce((a, b) => a + b, 0)
+      return `
+      <div class="modelo">
+        <h3>REF ${escHtml(cod)} <span>${escHtml(rs[0].tipoPeca || '')} · ${pecas} peça(s)</span></h3>
+        <table>
+          <thead><tr><th class="left">Variante</th><th class="left">Tecido</th><th class="left">Cor do tecido</th><th>Peças</th><th>Consumo/peça</th><th>Consumo total</th></tr></thead>
+          <tbody>${rs.map(r => {
+            const u = un(unidades[r.tecido])
+            return `<tr><td class="left">${escHtml(r.variante)}</td><td class="left">${escHtml(r.tecido)}</td><td class="left">${escHtml(r.cor || '-')}</td><td>${r.qtadeACortar || 0}</td><td>${fmtQ(r.consumo || 0)} ${u}</td><td><b>${fmtQ(r.consumoTotal || 0)} ${u}</b></td></tr>`
+          }).join('')}</tbody>
+        </table>
+      </div>`
+    }).join('')
+
+    w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8">
+<title>Consumo de Tecido — ${escHtml(clientName)} ${escHtml(col)}</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{font-family:Arial,sans-serif;color:#1a1a1a;padding:32px;font-size:11px}
+  h1{font-size:18px;margin-bottom:4px}
+  h2{font-size:13px;margin:22px 0 8px;text-transform:uppercase;letter-spacing:.5px}
+  h3{font-size:12px;margin:16px 0 6px}
+  h3 span{font-weight:400;color:#666}
+  p.sub{color:#666;font-size:11px;margin-bottom:8px}
+  table{width:100%;border-collapse:collapse}
+  th,td{border:1px solid #ddd;padding:5px 8px;text-align:right}
+  th{background:#1a1a1a;color:#fff;font-size:10px;text-transform:uppercase;letter-spacing:.5px}
+  .left{text-align:left}
+  tr.grp td{background:#eee;font-weight:700;text-align:left}
+  tr.grp td:last-child{text-align:right}
+  .modelo{page-break-inside:avoid}
+  .total{margin-top:8px;font-weight:700}
+  .footer{margin-top:24px;font-size:10px;color:#999;text-align:center}
+  @media print{body{padding:16px}}
+</style></head><body>
+<h1>Consumo de Tecido</h1>
+<p class="sub">${clientName ? `Cliente: <b>${escHtml(clientName)}</b> &nbsp;·&nbsp; ` : ''}${col ? `Coleção: <b>${escHtml(col)}</b> &nbsp;·&nbsp; ` : ''}${porModelo.size} modelo(s) &nbsp;·&nbsp; ${hoje}</p>
+<p class="total">Consumo total: ${escHtml(consumoGeral)}</p>
+
+<h2>Total por tecido e cor</h2>
+<table>
+  <thead><tr><th class="left">Tecido</th><th class="left">Cor</th><th>Consumo total</th></tr></thead>
+  <tbody>${geral}</tbody>
+</table>
+
+<h2>Por modelo</h2>
+${modelos}
+
+<div class="footer">Samanta Gomes Fashion Office &nbsp;·&nbsp; Gerado em ${hoje}</div>
+<script>setTimeout(()=>window.print(),300)</script>
+</body></html>`)
+    w.document.close()
+  }
+
   const toggle = (tecido: string) =>
     setExpanded(prev => {
       const next = new Set(prev)
@@ -87,6 +165,13 @@ export default function TotalsTab({ rows, unidades = {} }: Props) {
 
   return (
     <div className="flex flex-col gap-5">
+      <div className="flex justify-end">
+        <button onClick={imprimirConsumo}
+          className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium"
+          style={{ background: C.tealBg, color: C.teal, border: `1px solid ${C.teal}` }}>
+          <Printer size={13} /> PDF de consumo de tecido
+        </button>
+      </div>
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <StatCard label="Consumo Total Geral" value={consumoGeral}
           bg={C.tealBg} border={C.teal} text={C.teal} />
