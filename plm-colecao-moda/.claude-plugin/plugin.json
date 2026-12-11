@@ -1,0 +1,7 @@
+{
+  "name": "plm-colecao-moda",
+  "version": "0.1.0",
+  "description": "Integração com o PLM Coleção Moda (plm.colecao.moda): consultar e alterar peças, coleções, etapas, materiais e preços; gerar relatórios e montar apresentações.",
+  "author": { "name": "Samanta Gomes Fashion Office" },
+  "keywords": ["plm", "moda", "coleção", "peças", "relatórios"]
+}

@@ -1,0 +1,9 @@
+{
+  "name": "plm-colecao-moda-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Servidor MCP sem dependências para a API do PLM Coleção Moda",
+  "engines": { "node": ">=18" },
+  "bin": { "plm-colecao-moda-mcp": "index.mjs" }
+}

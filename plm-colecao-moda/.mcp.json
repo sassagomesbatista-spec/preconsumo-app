@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "plm-colecao-moda": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/server/index.mjs"],
+      "env": {
+        "PLM_TOKEN": "${PLM_TOKEN:-}",
+        "PLM_BASE_URL": "${PLM_BASE_URL:-https://plm.colecao.moda}"
+      }
+    }
+  }
+}

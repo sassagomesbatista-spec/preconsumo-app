@@ -1,0 +1,11 @@
+{
+  "name": "sgo-plm",
+  "owner": { "name": "Samanta Gomes Fashion Office" },
+  "plugins": [
+    {
+      "name": "plm-colecao-moda",
+      "source": "./",
+      "description": "Integração com o PLM Coleção Moda: consultas, alterações, relatórios e apresentações."
+    }
+  ]
+}
